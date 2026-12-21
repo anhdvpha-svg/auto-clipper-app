@@ -408,7 +408,10 @@ def plan_segments(ranges, clip, default_mode, shots):
             sh = p[4] or {}
             extra = {"zoom": float(sh.get("zoom") or 1.0), "crop_y": float(sh.get("crop_y", 0.5)),
                      "track": sh.get("track")}
-            for o in overrides:  # {"at": source_seconds, "layout": "fit"|"fill", "crop_x": 0.4, "zoom": 1.2}
+            if "crop_x2" in sh:  # split screen: the face shown in the bottom half
+                extra["crop_x2"] = float(sh["crop_x2"])
+                extra["crop_y2"] = float(sh.get("crop_y2", extra["crop_y"]))
+            for o in overrides:  # {"at": source_seconds, "layout": "fit"|"fill"|"split", "crop_x": 0.4, "zoom": 1.2}
                 if p[0] <= o["at"] < p[1] or (p[4] and p[4]["start"] <= o["at"] < p[4]["end"]):
                     p[2] = o.get("layout", p[2])
                     if "crop_x" in o:
@@ -418,6 +421,8 @@ def plan_segments(ranges, clip, default_mode, shots):
                         extra["zoom"] = float(o["zoom"])
                     if "crop_y" in o:
                         extra["crop_y"] = float(o["crop_y"])
+                    if "crop_x2" in o:
+                        extra["crop_x2"] = float(o["crop_x2"])
             if mode != "auto" and "crop_x" in clip:
                 p[3] = float(clip["crop_x"])
             segs.append((p[0], p[1], p[2], p[3], extra))
@@ -431,6 +436,23 @@ def crop_geometry(aw, ah, W, H, zoom=1.0):
     cw = int(ah * target_ar / z) // 2 * 2
     ch = int(ah / z) // 2 * 2
     return cw, ch
+
+
+def split_geometry(aw, ah, W, H, zoom=1.0):
+    """Source window for one half (W x H/2) of a split screen."""
+    panel_ar = W / (H // 2)
+    ch = int(ah / max(1.0, zoom or 1.0)) // 2 * 2
+    cw = int(ch * panel_ar) // 2 * 2
+    if cw > aw:
+        cw = aw // 2 * 2
+        ch = int(cw / panel_ar) // 2 * 2
+    return cw, ch
+
+
+def split_halves(ex, cx):
+    """(top, bottom) subject centres of a split piece; without a second face, the bottom half mirrors the top."""
+    x2 = ex.get("crop_x2", 1 - cx if abs(cx - 0.5) > 0.1 else cx)
+    return (cx, ex.get("crop_y", 0.45)), (x2, ex.get("crop_y2", ex.get("crop_y", 0.45)))
 
 
 def crop_xy(cx, cy, cw, ch, aw, ah):
@@ -480,8 +502,9 @@ def range_chain(k, s, e, pieces, seek, actcrop, act, W, H, fps):
     if src_ar <= target_ar + 0.01:  # already vertical: just fill
         return f"{head},scale={W}:-2,crop={W}:{H},setsar=1[v{k}]"
 
-    fills = [r for r in rel if r[2] != "fit"]
+    fills = [r for r in rel if r[2] not in ("fit", "split")]
     fits = [r for r in rel if r[2] == "fit"]
+    splits = [r for r in rel if r[2] == "split"]
     groups = {}
     for r in fills:
         z = round(max(1.0, r[4].get("zoom", 1.0)), 2) if src_ar > target_ar * 1.2 else 1.0
@@ -498,6 +521,26 @@ def range_chain(k, s, e, pieces, seek, actcrop, act, W, H, fps):
     bw, bh = W // 4 // 2 * 2, H // 4 // 2 * 2
     fit_bg = (f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=8:2,"
               f"scale={W}:{H}:flags=bilinear,eq=brightness=-0.08")
+    q = lambda ex: ex if ex.lstrip("-").isdigit() else f"'{ex}'"  # noqa: E731
+    sgroups = {}
+    for r in splits:  # split screen: two crops stacked, one face per half (grouped by crop size)
+        sgroups.setdefault(round(max(1.0, r[4].get("zoom", 1.0)), 1), []).append(r)
+    for z, rs_ in sorted(sgroups.items()):
+        cw, ch = split_geometry(aw, ah, W, H, z)
+        halves = []
+        for half in (0, 1):
+            xs, ys = [], []
+            for r in rs_:
+                hx, hy = split_halves(r[4], r[3])[half]
+                x, y = crop_xy(hx, hy, cw, ch, aw, ah)
+                xs.append((r[0], r[1], str(x)))
+                ys.append((r[0], r[1], str(y)))
+            xe = xs[0][2] if len({x[2] for x in xs}) == 1 else _piecewise(xs[:-1], xs[-1][2])
+            ye = ys[0][2] if len({y[2] for y in ys}) == 1 else _piecewise(ys[:-1], ys[-1][2])
+            halves.append(f"crop={cw}:{ch}:{q(xe)}:{q(ye)},scale={W}:{H // 2}")
+        g = f"{k}_{int(z * 10)}"
+        branches.append((f"split[pa{g}][pb{g}];[pa{g}]{halves[0]}[pt{g}];[pb{g}]{halves[1]}[pm{g}];"
+                         f"[pt{g}][pm{g}]vstack,scale={W}:{H},setsar=1", rs_))
     if fits:
         branches.insert(0, (f"split[fa{k}][fb{k}];[fa{k}]{fit_bg}[bg{k}];[fb{k}]scale={W}:-2[fg{k}];"
                             f"[bg{k}][fg{k}]overlay=(W-w)/2:(H-h)/2,setsar=1", fits))
@@ -683,6 +726,9 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
         fx = {"level": fx_level, "bpm": info["bpm"], "music": info["music"], "events": len(events),
               "punches": sum(e["type"] == "punch" for e in events)}
 
+    split_time = sum(p[1] - p[0] for p in segs if p[2] == "split")
+    cap_y = 0.5 if split_time > 0.5 * max(1e-3, sum(e - s for s, e in ranges)) else 0.75
+
     tag = slugify(clip.get("market") or "", 8) if clip.get("market") else ""
     slug = f"clip_{idx:02d}{'_' + tag if tag else ''}_{slugify(clip.get('title', ''))}"
     cs = clip.get("caption_style") or {}
@@ -695,7 +741,7 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
             hl = cs.get("highlight") or (a.highlight if a.highlight_set else None)   # None: the preset's colour
             up = cs.get("uppercase", a.uppercase if a.uppercase_set else None)
             f.write(build_ass(clip_words, W, H, a.words_per_line, hl.lstrip("#") if hl else None, up,
-                              size=float(cs.get("size", 1.0)), y=float(cs.get("y", 0.75)), chunks=chunks,
+                              size=float(cs.get("size", 1.0)), y=float(cs.get("y", cap_y)), chunks=chunks,
                               preset=preset, emphasis=cs.get("emphasis", a.emphasis)))
         fontsdir = ""
         fd = fonts_dir()
@@ -757,11 +803,12 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
         amap = ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
 
     out_name = f"{slug}.mp4"
-    lays = "".join(("Z" if ex.get("zoom", 1) > 1.01 else "F") if l == "fill" else "B" for _, _, l, _, ex in segs)
+    lays = "".join(("Z" if ex.get("zoom", 1) > 1.01 else "F") if l == "fill" else ("S" if l == "split" else "B")
+                   for _, _, l, _, ex in segs)
     fxs = (f" fx={fx['level']}: {fx.get('bpm', 0):.0f} BPM{' music' if fx.get('music') else ''}, "
            f"{fx.get('punches', 0)} punch / {fx['events']} zoom events") if fx["level"] != "off" else ""
     jc = f" jumpcuts={len(ranges) - len(base_ranges)}" if jumpcut else ""
-    print(f"[{slug}] {total:.1f}s{jc} ranges={base_ranges} shots={lays} (F=fill, Z=fill zoomed on face, B=fit/blur){fxs}", file=sys.stderr)
+    print(f"[{slug}] {total:.1f}s{jc} ranges={base_ranges} shots={lays} (F=fill, Z=fill zoomed on face, S=split screen, B=fit/blur){fxs}", file=sys.stderr)
     enc = pick_encoder(a.encoder)
 
     def run(enc_name):
@@ -805,8 +852,9 @@ def write_report(path, clips, results, source):
         if c.get("hook_title"):
             L.append(f"- **On-screen hook:** {c['hook_title']}")
         if sc:
-            parts = ", ".join(f"{k} {v}" for k, v in sc.items() if k != "total")
-            L.append(f"- **Virality score:** {sc.get('total', '–')}/100 ({parts})")
+            names = {"hook": "Hook", "flow": "Flow", "value": "Value", "trend": "Trend", "relevance": "Prompt"}
+            parts = ", ".join(f"{names.get(k, k)} {v}" for k, v in sc.items() if k != "total" and (v or k != "relevance"))
+            L.append(f"- **Virality score:** {sc.get('total', '–')}/99 ({parts})")
         if c.get("hook"):
             L.append(f"- **Opening line:** {c['hook']}")
         if c.get("reason"):

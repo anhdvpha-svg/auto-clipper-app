@@ -77,6 +77,27 @@ def hide(path):
             pass
 
 
+def norm_score(sc):
+    """Any score dict (AI, offline, or the older hook/emotion/value/standalone one) -> OpusClip-style
+    {"total", "hook", "flow", "value", "trend", "relevance"}, every value 0-99."""
+    sc = sc if isinstance(sc, dict) else {"total": sc}
+
+    def num(k):
+        try:
+            return float(sc.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    if "flow" not in sc and ("emotion" in sc or "standalone" in sc):  # old 0-30/25/25/20 split
+        old = {"hook": num("hook") / 30, "flow": num("standalone") / 20, "value": num("value") / 25,
+               "trend": num("emotion") / 25}
+        sc = {"total": num("total"), **{k: v * 99 for k, v in old.items()}}
+        num = lambda k: float(sc.get(k) or 0)  # noqa: E731
+    out = {k: int(round(max(0.0, min(99.0, num(k))))) for k in ("total", "hook", "flow", "value", "trend", "relevance")}
+    if not out["total"] and any(out[k] for k in ("hook", "flow", "value", "trend")):
+        out["total"] = int(round(0.35 * out["hook"] + 0.25 * out["flow"] + 0.25 * out["value"] + 0.15 * out["trend"]))
+    return out
+
+
 class JobError(Exception):
     """Shown to the user as-is."""
 
@@ -115,7 +136,41 @@ def is_url(s):
     return bool(re.match(r"^https?://", s.strip(), re.I))
 
 
-LENGTHS = {"15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90)}
+# Clip length presets, as in OpusClip's "Clip length" menu. "auto" lets the moment decide (OpusClip: Auto 0-3m).
+LENGTHS = {"auto": (15, 90), "0-30": (10, 30), "15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90),
+           "90-180": (90, 180), "180-300": (180, 300), "300-600": (300, 600), "600-900": (600, 900)}
+GENRES = tuple(llm.GENRES)
+
+
+def auto_clip_count(duration):
+    """How many clips OpusClip returns for a video of this length (help centre: 0-3 min 1-2, 3-10 min 3-14,
+    10-30 min 5-21, 30-60 min 23-32, 60-120 min 32-42, >120 min 42-55); we aim at the middle of each band."""
+    m = duration / 60
+    if m < 1:
+        return 1
+    if m < 3:
+        return 2
+    if m < 10:
+        return max(3, round(m * 0.9))
+    if m < 30:
+        return round(9 + (m - 10) * 0.55)          # 9 .. 20
+    if m < 60:
+        return round(20 + (m - 30) / 3)           # 20 .. 30
+    if m < 120:
+        return round(30 + (m - 60) / 6)           # 30 .. 40
+    return min(55, round(40 + (m - 120) / 12))   # 40 .. 55
+
+
+def timeframe(cfg, duration):
+    """OpusClip's 'processing timeframe': clip only from range_start..range_end (seconds; 0/None = edge)."""
+    try:
+        a = float(cfg.get("range_start") or 0)
+        b = float(cfg.get("range_end") or 0)
+    except (TypeError, ValueError):
+        return 0.0, duration
+    a = max(0.0, min(a, duration))
+    b = duration if b <= 0 else min(b, duration)
+    return (a, b) if b - a >= 5 else (0.0, duration)
 
 
 class Job:
@@ -261,31 +316,49 @@ class Job:
         self._check()
 
         # 4. choose moments
-        lo, hi = LENGTHS.get(cfg.get("length"), (30, 60))
+        length_key = cfg.get("length") if cfg.get("length") in LENGTHS else "30-60"
+        lo, hi = LENGTHS[length_key]
+        win_a, win_b = timeframe(cfg, duration)
+        span = win_b - win_a
+        if (win_a, win_b) != (0.0, duration):
+            log(f"Chỉ cắt trong khoảng {win_a / 60:.1f}–{win_b / 60:.1f} phút.")
         want = int(cfg.get("num_clips") or 0)
+        auto_count = not want
         self.count_note = ""
+        if auto_count:  # auto: as many clips as OpusClip would give for this length of video
+            want = auto_clip_count(span)
+            if length_key != "auto" and lo > 60:
+                want = max(1, round(want * 45 / ((lo + hi) / 2)))   # long clips: fewer of them
+            want = max(1, min(want, int(span * 0.85 // max(lo, 1)) or 1))
+            log(f"Số clip tự động: {want} (theo độ dài video, như OpusClip).")
         if want:
             # N clips must fit in the video without overlapping: shorten the clips, or lower N, and say so
-            usable = duration * 0.85  # slack: clips are cut on sentence/shot boundaries
+            usable = span * 0.85  # slack: clips are cut on sentence/shot boundaries
             if want * lo > usable:
                 new_lo = max(8, int(usable / want))
                 if want * new_lo > usable:
                     want_fit = max(1, int(usable // 8))
-                    self.count_note = (f"Video dài {duration / 60:.1f} phút chỉ đủ cho tối đa {want_fit} clip "
+                    self.count_note = (f"Video dài {span / 60:.1f} phút chỉ đủ cho tối đa {want_fit} clip "
                                        f"không trùng nhau (ít nhất 8 giây mỗi clip), nên tạo {want_fit} clip.")
                     want, new_lo = want_fit, 8
                 else:
-                    self.count_note = (f"Video dài {duration / 60:.1f} phút không đủ cho {want} clip dài {lo}–{hi} "
+                    self.count_note = (f"Video dài {span / 60:.1f} phút không đủ cho {want} clip dài {lo}–{hi} "
                                        f"giây, nên mỗi clip được rút còn khoảng {new_lo}–{max(new_lo + 5, int(usable / want))} giây.")
                 lo, hi = new_lo, max(new_lo + 5, min(hi, int(usable / want)))
                 log(self.count_note)
-        opts = {"num_clips": want, "min_len": lo, "max_len": hi,
-                "topic": cfg.get("topic", "").strip(), "language": cfg.get("language"), "video_title": title}
+        genre = cfg.get("genre") if cfg.get("genre") in GENRES else "auto"
+        opts = {"num_clips": want, "min_len": lo, "max_len": hi, "auto_length": length_key == "auto", "auto_count": auto_count,
+                "topic": cfg.get("topic", "").strip(), "language": cfg.get("language"), "video_title": title,
+                "genre": genre}
         provider = cfg.get("provider", "offline")
         self.progress(0.45, "Đang chọn đoạn hay...")
         hl = self._parse_highlights(hl_txt)
 
+        outside = [(0.0, win_a)] if win_a > 0 else []
+        outside += [(win_b, duration)] if win_b < duration else []
+
         def offline_pick(o, exclude=()):
+            exclude = list(exclude) + outside
             if mode == "talk":
                 return offline.select_talk(transcript, o, db, exclude=exclude)
             return offline.select_visual(hl, all_shots, o, duration, exclude=exclude)
@@ -300,33 +373,35 @@ class Job:
             ctx = {"title": title, "channel": info.get("channel"), "duration": duration,
                    "language": transcript.get("language") or info.get("language"), "mode": mode,
                    "chapters": info.get("chapters") or [], "description": info.get("description") or "",
-                   "options": opts, "transcript_txt": self._transcript_txt(work), "highlights": hl_txt}
+                   "options": opts, "transcript_txt": self._transcript_txt(work, win_a, win_b), "highlights": hl_txt}
+            if outside:
+                ctx["window"] = (win_a, win_b)
             if mode == "visual":
                 ctx.update(self._visual_context(video, work, hl_txt, log))
             model, key = cfg["models"].get(provider), config.get_key(cfg, provider)
             base = (cfg.get("base_urls") or {}).get(provider)
             clips, notes = llm.select_clips(provider, model, key, ctx, log, base=base)
-            clips = self._clean(clips, duration, lo, hi, want)
-            if want and len(clips) < want:
+            clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b))
+            if want and len(clips) < want and not auto_count:
                 # the model returned fewer than asked: ask once more for the missing ones, avoiding chosen ranges
                 log(f"AI mới chọn {len(clips)}/{want} clip, đang hỏi thêm...")
                 ctx2 = dict(ctx, options=dict(opts, num_clips=want - len(clips)),
                             exclude=[(c["start"], c["end"]) for c in clips])
                 try:
                     more, _ = llm.select_clips(provider, model, key, ctx2, log, base=base)
-                    clips = self._clean(clips + more, duration, lo, hi, want)
+                    clips = self._clean(clips + more, duration, lo, hi, want, (win_a, win_b))
                 except llm.AIError as e:
                     log(f"Không hỏi thêm được: {e}")
-            if want and len(clips) < want and not opts["topic"]:
+            if want and len(clips) < want and not opts["topic"] and not auto_count:
                 extra = offline_pick(dict(opts, num_clips=want - len(clips)),
                                      exclude=[(c["start"], c["end"]) for c in clips])
                 for c in extra:
                     c["reason"] = "Bổ sung tự động (offline) vì AI không chọn đủ số clip. " + c.get("reason", "")
-                clips = self._clean(clips + extra, duration, lo, hi, want)
-        clips = self._clean(clips, duration, lo, hi, want)
+                clips = self._clean(clips + extra, duration, lo, hi, want, (win_a, win_b))
+        clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b))
         if not clips:
             raise JobError("Không tìm được đoạn phù hợp. " + (notes or "Thử nới độ dài clip hoặc bỏ chủ đề."))
-        if want and len(clips) < want:
+        if want and len(clips) < want and not auto_count:
             why = (f"chỉ có {len(clips)} đoạn khớp chủ đề \"{opts['topic']}\"" if opts["topic"]
                    else "không còn đoạn nào đủ dài mà không trùng các clip đã chọn")
             self.count_note = (self.count_note + " " if self.count_note else "") + \
@@ -570,6 +645,11 @@ class Job:
                 if abs(p["crop_x"] - sh.get("crop_x", 0.5)) > 0.05 or p["layout"] != sh["layout"]:
                     sh["track"] = None
                     changed += 1
+                if p["layout"] == "split":
+                    if sh["layout"] != "split" or abs(p["crop_x2"] - sh.get("crop_x2", 0.5)) > 0.05:
+                        sh["crop_x2"] = round(p["crop_x2"], 3)
+                        sh.setdefault("crop_y2", sh.get("crop_y", 0.42))
+                    z = max(z, sh.get("zoom", 1.0)) if sh["layout"] == "split" else 1.6
                 sh.update(layout=p["layout"], crop_x=round(p["crop_x"], 3), zoom=z,
                           reason=f"AI: {p['focus']}" if p["focus"] else "AI")
                 sh.setdefault("crop_y", 0.42)
@@ -611,9 +691,24 @@ class Job:
         return subs, info
 
     @staticmethod
-    def _transcript_txt(work):
+    def _transcript_txt(work, a=0.0, b=None):
         p = os.path.join(work, "transcript.txt")
-        return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+        if not os.path.exists(p):
+            return ""
+        txt = open(p, encoding="utf-8").read()
+        if not a and b is None:
+            return txt
+        keep = []
+        for ln in txt.splitlines():  # "[#12 01:23.4-01:29.0] text": keep the lines inside the timeframe
+            m = re.match(r"\[#\d+ (\d+):([\d.]+)-(\d+):([\d.]+)\]", ln)
+            if not m:
+                keep.append(ln)
+                continue
+            s0 = int(m.group(1)) * 60 + float(m.group(2))
+            e0 = int(m.group(3)) * 60 + float(m.group(4))
+            if s0 >= a - 0.01 and (b is None or e0 <= b + 0.01):
+                keep.append(ln)
+        return "\n".join(keep)
 
     @staticmethod
     def _parse_highlights(txt):
@@ -637,22 +732,23 @@ class Job:
         return {"sheets": sheets[:4], "shots_txt": "\n".join(shots_txt)[:20000]}
 
     @staticmethod
-    def _clean(clips, duration, lo, hi, n):
-        """Validate clips: clamp lengths (instead of dropping), resolve overlaps by trimming, keep the best n."""
+    def _clean(clips, duration, lo, hi, n, window=None):
+        """Validate clips: clamp lengths (instead of dropping), resolve overlaps by trimming, keep the best n.
+        Scores follow OpusClip's Virality Score: total 0-99 from hook / flow / value / trend (+ prompt relevance)."""
+        wa, wb = window or (0.0, duration)
         good = []
         for c in clips or []:
             try:
                 s, e = float(c["start"]), float(c["end"])
             except (KeyError, TypeError, ValueError):
                 continue
-            s, e = max(0.0, s), min(duration, e)
+            s, e = max(wa, s), min(wb, e)
             if e - s > hi * 1.25:
                 e = s + hi
             if e - s < max(5, lo * 0.5):
                 continue
             c["start"], c["end"] = s, e
-            sc = c.get("score") or {}
-            c["score"] = {k: int(sc.get(k, 0) or 0) for k in ("total", "hook", "emotion", "value", "standalone")}
+            c["score"] = norm_score(c.get("score"))
             good.append(c)
         good.sort(key=lambda c: -c["score"]["total"])
         chosen = []
@@ -669,10 +765,10 @@ class Job:
         chosen.sort(key=lambda c: c["start"])
         for k, c in enumerate(chosen):  # too short: extend the end (or the start) into free time, up to lo
             if c["end"] - c["start"] < lo:
-                nxt = chosen[k + 1]["start"] if k + 1 < len(chosen) else duration
-                c["end"] = min(nxt, duration, c["start"] + lo)
+                nxt = chosen[k + 1]["start"] if k + 1 < len(chosen) else wb
+                c["end"] = min(nxt, wb, c["start"] + lo)
                 if c["end"] - c["start"] < lo:
-                    prv = chosen[k - 1]["end"] if k else 0.0
+                    prv = chosen[k - 1]["end"] if k else wa
                     c["start"] = max(prv, c["end"] - lo)
         return chosen
 

@@ -91,6 +91,10 @@ def select_talk(transcript, opts, db=None, step=0.25, exclude=()):
     if not cands:  # no sentence span fits the length: fall back to even slices of the video
         return _name_from_speech(_pick([], np.array([]), opts, duration, kind="talk",
                                        bounds=sorted({x["start"] for x in segs})), segs, opts)
+    zh, zd, zl = _z([c["hook"] for c in cands]), _z([c["density"] for c in cands]), _z([c["loud"] for c in cands])
+    for c, a, b, d in zip(cands, zh, zd, zl):  # OpusClip-style sub-scores, from the same signals
+        c["sub"] = {"hook": 55 + 12 * a, "flow": 72 if c["ends_well"] else 50, "value": 52 + 9 * b + 4 * d,
+                    "trend": 50 + 5 * d}
     score = 1.0 * _z([c["hook"] for c in cands]) + 0.5 * _z([c["density"] for c in cands]) \
         + 0.4 * _z([c["loud"] for c in cands]) + (2.0 * _z([c["topic"] for c in cands]) if topic else 0)
     score = score + np.array([0.4 if c["ends_well"] else -0.4 for c in cands])
@@ -163,7 +167,7 @@ def _pick(cands, score, opts, duration, kind, exclude=(), bounds=()):
             chosen.append(c)
         if len(chosen) >= n:
             break
-    if len(chosen) < n and opts.get("num_clips"):
+    if len(chosen) < n and opts.get("num_clips") and not opts.get("auto_count"):
         chosen = _fill_by_tiling(cands, score, chosen, taken, n, opts, duration, bounds)
     if not chosen:
         return []
@@ -252,6 +256,20 @@ def _short(text, n=8):
     return s.rstrip(",.;:") + ("..." if len(words) > n else "")
 
 
+def _score(c, total, opts):
+    """Virality Score in OpusClip's shape (0-99: hook, flow, value, trend, relevance)."""
+    clip = lambda v: int(round(max(10, min(95, v))))  # noqa: E731
+    sub = c.get("sub")
+    if sub:
+        out = {k: clip(v) for k, v in sub.items()}
+        t = 0.35 * out["hook"] + 0.25 * out["flow"] + 0.25 * out["value"] + 0.15 * out["trend"]
+        total = clip(0.5 * t + 0.5 * total)  # keep the ranking of _pick, the level of the sub-scores
+    else:
+        out = {k: clip(total + d) for k, d in (("hook", 3), ("flow", 0), ("value", -2), ("trend", -4))}
+    out["relevance"] = clip(60 + 8 * c.get("topic", 0)) if opts.get("topic") else 0
+    return {"total": total, **out}
+
+
 def _make_clip(c, total, kind, opts):
     first = c.get("first") or ""
     if kind == "talk":
@@ -268,8 +286,7 @@ def _make_clip(c, total, kind, opts):
     return {
         "title": title, "start": round(c["start"], 2), "end": round(c["end"], 2),
         "hook_title": hook, "opening_line": first,
-        "score": {"total": total, "hook": int(total * 0.3), "emotion": int(total * 0.25),
-                  "value": int(total * 0.25), "standalone": int(total * 0.2)},
+        "score": _score(c, total, opts),
         "reason": reason,
         "caption_tiktok": caption, "caption_reels": caption, "caption_shorts": _short(title, 10),
         "hashtags": tags[:6],

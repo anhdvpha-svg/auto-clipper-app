@@ -269,6 +269,14 @@ def _zoom_for(face_h, group_w, cw):
     return 1.0 if z < 1.12 else (1.4 if z >= 1.35 else 1.2)
 
 
+def split_zoom(face_h, src_ar, panel_ar=9 / 8):
+    """Zoom for one half of a split screen: the face about 30% of the panel height, the crop still inside the
+    source width, at most 2.2x (upscaling). Steps of 0.2 so the halves of nearby shots share one crop size."""
+    zmin = max(1.0, panel_ar / src_ar)  # narrow sources: zoom until the panel crop fits the width
+    z = zmin if face_h <= 0 else min(2.2, max(zmin, 0.30 / face_h))
+    return round(round(z / 0.2) * 0.2, 1)
+
+
 def _track_path(tr, cw):
     pts = sorted(tr["path"])
     xs = [p[1] for p in pts]
@@ -345,6 +353,14 @@ def plan_shot(pairs, src_ar, target_ar=9 / 16):
             return {"layout": "fill", "crop_x": round(pick["cx"], 4), "crop_y": round(pick["cy"], 4), "zoom": z,
                     "track": _track_path(pick, cw), "faces": len(tracks), "focus": why,
                     "reason": f"{len(tracks)} faces apart, following the {why}"}
+        if len(by_size) >= 2 and by_size[1]["w"] >= by_size[0]["w"] * 0.6 and \
+                (len(by_size) == 2 or by_size[2]["w"] < by_size[1]["w"] * 0.7):
+            # two people talking across the frame: OpusClip's split-screen, one face per half (left on top)
+            top, bot = sorted(by_size[:2], key=lambda t: t["cx"])
+            return {"layout": "split", "crop_x": round(top["cx"], 4), "crop_y": round(top["cy"], 4),
+                    "crop_x2": round(bot["cx"], 4), "crop_y2": round(bot["cy"], 4),
+                    "zoom": split_zoom(min(top["h"], bot["h"]), src_ar), "faces": len(tracks), "focus": "two speakers",
+                    "reason": "two people apart: split screen, one per half"}
         return {"layout": "fit", "crop_x": 0.5, "faces": len(tracks), "focus": "group",
                 "reason": "faces too far apart for one vertical crop"}
 
