@@ -34,7 +34,7 @@ KEY_LINKS = {"claude": "https://console.anthropic.com/settings/keys",
              "gemini": "https://aistudio.google.com/apikey"}
 NUMS = [("0", "Tự động"), ("3", "3"), ("5", "5"), ("8", "8"), ("10", "10")]
 MAX_CLIPS = 30
-LENGTHS = [("15-30", "15–30s"), ("30-60", "30–60s"), ("60-90", "60–90s")]
+LENGTHS = [("auto", "Tự động"), ("0-30", "<30s"), ("30-59", "30–59s"), ("60-89", "60–89s"), ("90-180", "90s–3m")]  # OpusClip menu
 FRAMINGS = [("auto", "Tự động"), ("center", "Cắt giữa"), ("blur", "Nền mờ")]
 LANGS = [("auto", "Theo video"), ("vi", "Tiếng Việt"), ("en", "English")]
 ENCODERS = [("auto", "Nhanh nhất (GPU nếu có)"), ("x264", "Chỉ dùng CPU")]
@@ -262,7 +262,7 @@ class App(ResearchMixin, LinksMixin, ctk.CTk):
         self.num_custom.grid(row=0, column=1, padx=(8, 0))
         self.num_custom.bind("<KeyRelease>", lambda _: self._num_typed())
         row(0, 1, "Số clip", numbox)
-        self.length = self.seg(opt, LENGTHS, self.cfg.get("length", "30-60"))
+        self.length = self.seg(opt, LENGTHS, {"15-30": "0-30", "30-60": "30-59", "60-90": "60-89"}.get(self.cfg.get("length", "auto"), self.cfg.get("length", "auto")))
         row(1, 0, "Độ dài mỗi clip", self.length)
         self.framing = self.seg(opt, FRAMINGS, self.cfg.get("framing", "auto"))
         row(1, 1, "Khung dọc 9:16", self.framing)

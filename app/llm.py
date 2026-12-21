@@ -16,29 +16,73 @@ DEFAULT_MODELS = {
 # characters of transcript per request (well under each family's context window)
 CHUNK_CHARS = {"claude": 600_000, "gemini": 600_000, "openai": 250_000, "custom": 250_000}
 
-SYSTEM = """You are a senior short-form video editor (TikTok, Instagram Reels, YouTube Shorts), working like OpusClip.
-From a long video you pick the moments most likely to perform as standalone vertical clips, score them, and write
-the on-screen hook and the post copy. Answer with JSON only.
+SYSTEM = """You are a senior short-form video editor (TikTok, Instagram Reels, YouTube Shorts) doing exactly what
+OpusClip's curation model does: from a long video you find every moment that works as a standalone vertical clip,
+cut it on clean boundaries, give it a Virality Score and write the on-screen headline and the post copy.
+Answer with JSON only.
 
-What makes a good clip:
-1. Hook in the first 2-3 seconds: a bold claim, a question, a number, conflict, a confession - or visually the most
-   striking shot. Never start on filler ("so, um", "ờ thì", greetings, sponsor reads, "subscribe").
-2. Stands alone: a stranger scrolling past understands it. No dangling "that/he/như mình nói ở trên".
-3. Has a payoff: ends on the answer, the punchline, the lesson, the hit. Don't cut before it, don't trail after it.
-4. Talking clips start at the beginning of a sentence (use the segment start times) and end after the last word of
-   the thought (a segment end time). Visual clips start and end on shot boundaries.
-5. Clips never overlap.
+How OpusClip curates (follow it):
+1. Find candidate moments across the WHOLE video (beginning, middle and end), not just the first minutes. One clip =
+   one complete idea: a story, an argument, a tip, a reaction, a punchline, a play.
+2. Hook (first 3 seconds): the clip opens on the strongest line or shot of the moment - a bold claim, a question, a
+   number, a confession, conflict, a surprising visual. Never open on filler ("so, um", "ờ thì", greetings, sponsor
+   reads, "subscribe", "như mình đã nói").
+3. Flow: it moves logically from setup to payoff and ENDS satisfyingly (the answer, the punchline, the lesson, the
+   hit). Never cut before the payoff, never trail into the next topic.
+4. Value: it teaches, moves, or entertains on its own - a stranger scrolling past gets it without the rest of the
+   video. No dangling "that/he/cái đó" whose reference is outside the clip.
+5. Boundaries: talking clips start at the beginning of a sentence (a segment start time) and end after the last word
+   of the thought (a segment end time). Visual clips start and end on shot boundaries. Clips never overlap.
+6. Length: within the requested range. When the range is wide ("auto"), let the moment decide: a one-liner can be
+   15 s, a story 60-90 s. Most viral clips are 20-60 s; don't pad a short moment to fill time.
 
-Score each clip 0-100 as hook (0-30) + emotion (0-25) + value (0-25) + standalone (0-20). Be calibrated: most decent
-clips land 55-80; keep 85+ for clips you would bet on. Fewer excellent clips beat many mediocre ones.
+Virality Score (0-99, like OpusClip), four sub-scores, each 0-99:
+- hook: does the opening grab attention in 3 s and relate directly to the main topic?
+- flow: does it move logically from part to part and end satisfyingly?
+- value: does it offer value, resonate emotionally, create a personal connection?
+- trend: does it match what audiences on TikTok/Reels/Shorts care about right now (topics, formats, debates)?
+- relevance: only when the user gave a prompt (topic) - how well the clip matches it; otherwise 0.
+total = round(0.35*hook + 0.25*flow + 0.25*value + 0.15*trend), and when a prompt is given, multiply by
+(0.5 + relevance/200). Be calibrated: most usable clips land 50-80; 85+ only for clips you would bet on; weak filler
+moments 30-50. Return clips ordered from the highest total to the lowest.
 
-hook_title: the bold text card shown at the top for the first 4 seconds. <= 8 words, concrete, promises what the clip
-delivers (stakes, a claim, a question, the spectacle). Don't repeat the first spoken line. No emoji, no hashtags.
+hook_title (OpusClip "Auto headline"): one line shown over the first seconds. <= 8 words, concrete, gives context
+and promises what the clip delivers (stakes, a claim, a question, the spectacle). Don't repeat the first spoken line.
+No emoji, no hashtags.
 title: a descriptive name for the file and report.
 Captions: TikTok short and punchy (<150 chars, 1-2 emoji max); Reels a hook line + 1-3 lines of value + soft CTA;
 Shorts a searchable title-like line <= 70 chars. 3-6 hashtags, Vietnamese hashtags without diacritics.
 Write titles, hooks, captions and hashtags in the language the user asks for (default: the video's language).
 Never invent claims the speaker didn't make."""
+
+# Genre-specific curation (OpusClip lets you pick the video's genre; each has its own narrative pattern).
+GENRES = {
+    "auto": "",
+    "podcast": "Podcast / interview: look for strong opinions, hot takes, personal stories, disagreements and "
+               "quotable answers. A clip can be question + answer; start on the question only if it is itself a hook.",
+    "qa": "Q&A: each clip is one question and its complete answer. Open on the question (rephrased by the speaker "
+          "counts) and end when the answer is complete.",
+    "webinar": "Webinar / lecture / course: each clip is one self-contained tip, framework, statistic or "
+               "how-to step. Skip housekeeping (agenda, Q&A logistics, 'can you hear me').",
+    "listicle": "Listicle (top N, tips, mistakes): each item of the list is its own clip; open on the item's "
+                "headline ('Mistake #3: ...') and end at the end of that item.",
+    "vlog": "Vlog / daily life: look for funny, surprising, emotional or beautiful moments and reactions; visual "
+            "payoff matters as much as words.",
+    "commentary": "Commentary / reaction / news: open on the most provocative statement or the event itself, "
+                  "end on the commentator's conclusion or punchline.",
+    "motivational": "Motivational / speech / sermon: look for the emotional peak lines and their build-up; end "
+                    "right after the punch line, before the applause fades.",
+    "gaming": "Gaming / stream: clutch plays, fails, rage, funny reactions and chat moments; start just before the "
+              "action builds and end right after the payoff/reaction.",
+    "sports": "Sports: goals, saves, fouls, celebrations, key plays; include the short build-up and the reaction, "
+              "end after the replay or celebration starts to drag.",
+    "education": "Educational / explainer: each clip answers one 'why/how' completely; open on the question or the "
+                 "surprising fact.",
+    "comedy": "Comedy / sketch / stand-up: setup + punchline; end right after the laugh, never mid-joke.",
+}
+
+
+SCORE_KEYS = ("total", "hook", "flow", "value", "trend", "relevance")
 
 CLIP_SCHEMA = {
     "type": "object",
@@ -55,8 +99,8 @@ CLIP_SCHEMA = {
                     "opening_line": {"type": "string"},
                     "score": {
                         "type": "object",
-                        "properties": {k: {"type": "integer"} for k in ("total", "hook", "emotion", "value", "standalone")},
-                        "required": ["total", "hook", "emotion", "value", "standalone"],
+                        "properties": {k: {"type": "integer"} for k in SCORE_KEYS},
+                        "required": list(SCORE_KEYS),
                         "additionalProperties": False,
                     },
                     "reason": {"type": "string"},
@@ -78,7 +122,7 @@ CLIP_SCHEMA = {
 
 JSON_SHAPE = """Return exactly this JSON shape:
 {"clips": [{"title": str, "start": seconds, "end": seconds, "hook_title": str, "opening_line": str,
-  "score": {"total": int, "hook": int, "emotion": int, "value": int, "standalone": int},
+  "score": {"total": int, "hook": int, "flow": int, "value": int, "trend": int, "relevance": int},
   "reason": str, "caption_tiktok": str, "caption_reels": str, "caption_shorts": str, "hashtags": [str]}],
  "notes": str}"""
 
@@ -91,7 +135,10 @@ For every numbered frame you decide how the vertical phone frame shows that shot
   talking or reacting, a strong expression, the hands doing the action, the ball, the product. Faces beat background.
 - "fit": keep the whole frame (shown smaller over a blurred copy) - only when the important things are far apart
   (two people talking across the frame, a wide action, on-screen text or a slide that must stay readable).
+- "split": two people far apart who both matter (podcast, interview, debate): the screen is cut in two halves,
+  focus_x on the top half (usually the left person), focus_x2 on the bottom half (the right person).
 focus_x: horizontal centre of the vertical window, 0 = left edge, 1 = right edge (use the ruler under each frame).
+focus_x2: only for "split" (the second face); otherwise repeat focus_x.
 zoom: 1 normal, 1.2 or 1.4 to punch in on a face or detail that is small in a wide shot (keep 1 if unsure).
 focus: 2-5 words naming what you framed."""
 
@@ -99,14 +146,14 @@ FRAME_SCHEMA = {
     "type": "object",
     "properties": {"shots": {"type": "array", "items": {
         "type": "object",
-        "properties": {"id": {"type": "integer"}, "layout": {"type": "string", "enum": ["fill", "fit"]},
-                       "focus_x": {"type": "number"}, "zoom": {"type": "number"}, "focus": {"type": "string"}},
-        "required": ["id", "layout", "focus_x", "zoom", "focus"], "additionalProperties": False}}},
+        "properties": {"id": {"type": "integer"}, "layout": {"type": "string", "enum": ["fill", "fit", "split"]},
+                       "focus_x": {"type": "number"}, "focus_x2": {"type": "number"}, "zoom": {"type": "number"}, "focus": {"type": "string"}},
+        "required": ["id", "layout", "focus_x", "focus_x2", "zoom", "focus"], "additionalProperties": False}}},
     "required": ["shots"], "additionalProperties": False,
 }
 
 FRAME_TASK = {"system": FRAME_SYSTEM, "schema": FRAME_SCHEMA,
-              "shape": 'Return exactly: {"shots": [{"id": int, "layout": "fill"|"fit", "focus_x": 0..1, '
+              "shape": 'Return exactly: {"shots": [{"id": int, "layout": "fill"|"fit"|"split", "focus_x": 0..1, "focus_x2": 0..1, '
                        '"zoom": 1|1.2|1.4, "focus": str}]}'}
 
 
@@ -133,19 +180,32 @@ def build_user_text(ctx, transcript_part, part_info=""):
     lines.append("")
     n = o["num_clips"]
     lines.append("REQUEST:")
-    if n:
-        lines.append(f"- Number of clips: exactly {n}. The user asked for this number - return {n} clips even if some "
-                     f"are weaker (score them honestly). Only return fewer if the video physically can't hold {n} "
-                     f"non-overlapping clips of this length.")
+    if n and o.get("auto_count"):
+        lines.append(f"- Number of clips: about {n} (OpusClip-style: every moment that works on its own, ranked by "
+                     f"score). Return fewer only if this part doesn't have {n} usable moments; never pad with filler.")
+    elif n:
+        lines.append(f"- Number of clips: exactly {n}. Return {n} clips even if some are weaker (score them "
+                     f"honestly). Only return fewer if this part physically can't hold {n} non-overlapping clips of "
+                     f"this length" + (" or not enough moments match the prompt." if o.get("topic") else "."))
     else:
-        lines.append("- Number of clips: your choice (about 1 per 5-8 minutes of video, at most 10; fewer if few "
-                     "moments are strong)")
+        lines.append("- Number of clips: every moment that works on its own (score weak ones honestly).")
     if ctx.get("exclude"):
         lines.append("- Already chosen (do NOT overlap these ranges, in seconds): " +
                      ", ".join(f"{a:.1f}-{b:.1f}" for a, b in ctx["exclude"]))
-    lines.append(f"- Clip length: {o['min_len']}-{o['max_len']} seconds")
+    if o.get("auto_length"):
+        lines.append(f"- Clip length: auto (OpusClip 'Auto 0m-3m') - whatever the moment needs, between {o['min_len']} "
+                     f"and {o['max_len']} seconds. Most clips 20-60 s; go past 90 s only for a story that needs it")
+    else:
+        lines.append(f"- Clip length: {o['min_len']}-{o['max_len']} seconds")
+    if ctx.get("window"):
+        a, b = ctx["window"]
+        lines.append(f"- Only use the part of the video from {a:.0f} s to {b:.0f} s ({_fmt(a)}-{_fmt(b)}); "
+                     f"every clip must start and end inside it.")
     if o.get("topic"):
-        lines.append(f"- Only moments matching this request: \"{o['topic']}\". If nothing matches, return fewer clips (even none) and say so in notes.")
+        lines.append(f"- Prompt (ClipAnything): only moments matching \"{o['topic']}\". Score relevance 0-99. If "
+                     f"nothing matches, return fewer clips (even none) and say so in notes.")
+    if GENRES.get(o.get("genre") or "auto"):
+        lines.append("- Genre: " + GENRES[o["genre"]])
     lang = {"vi": "Vietnamese", "en": "English"}.get(o.get("language"), "the video's language")
     lines.append(f"- Write titles, hooks, captions in: {lang}")
     if part_info:
@@ -416,8 +476,37 @@ def list_models(provider, key, base=None):
     return _LIST[provider](key, base) if provider == "custom" else _LIST[provider](key)
 
 
+PER_REQUEST = 10   # clips asked for in one request (keeps answers well inside the output limit)
+
+
+def _split_lines(lines, k):
+    """Split transcript lines into k parts of about equal duration (lines start '[#id mm:ss.s-...')."""
+    import re
+    if k <= 1 or len(lines) < k:
+        return [lines]
+
+    def t(ln):
+        m = re.match(r"\[#?\d*\s*(\d+):([\d.]+)", ln)
+        return int(m.group(1)) * 60 + float(m.group(2)) if m else None
+    times = [t(ln) for ln in lines]
+    known = [x for x in times if x is not None]
+    if not known:
+        size = -(-len(lines) // k)
+        return [lines[i:i + size] for i in range(0, len(lines), size)]
+    lo, hi = known[0], known[-1]
+    step = (hi - lo) / k or 1
+    parts = [[] for _ in range(k)]
+    cur = 0
+    for ln, x in zip(lines, times):
+        if x is not None:
+            cur = min(k - 1, int((x - lo) / step))
+        parts[cur].append(ln)
+    return [p for p in parts if p]
+
+
 def select_clips(provider, model, key, ctx, log=print, base=None):
-    """Ask the model for clips. Long transcripts are split into parts and the best clips across parts kept."""
+    """Ask the model for clips. Long transcripts, or many clips, are split into parts of the video (like OpusClip,
+    which curates the whole timeline): each part is asked for its share of the clips."""
     if not key:
         raise AIError("Chưa nhập API key cho " + PROVIDERS[provider])
     if not model:
@@ -425,23 +514,25 @@ def select_clips(provider, model, key, ctx, log=print, base=None):
     transcript = ctx.get("transcript_txt", "")
     limit = CHUNK_CHARS[provider]
     lines = transcript.splitlines()
-    parts, cur, size = [], [], 0
-    for ln in lines:
-        if size + len(ln) > limit and cur:
-            parts.append("\n".join(cur))
-            cur, size = [], 0
-        cur.append(ln)
-        size += len(ln) + 1
-    if cur or not parts:
-        parts.append("\n".join(cur))
+    want = int(ctx["options"].get("num_clips") or 0)
+    k = max(-(-len(transcript) // limit), -(-want // PER_REQUEST), 1)
+    parts = ["\n".join(p) for p in _split_lines(lines, k)] if lines else [""]
     images = [_jpeg_b64(p) for p in (ctx.get("sheets") or [])[:4]]
 
     all_clips, notes = [], []
+    total_len = sum(len(p) for p in parts) or 1
+    asked = 0
     for i, part in enumerate(parts):
-        info = f"This is part {i + 1} of {len(parts)} of the transcript; propose the best clips from this part." \
-            if len(parts) > 1 else ""
+        c = dict(ctx)
+        info = ""
+        if len(parts) > 1:
+            info = f"This is part {i + 1} of {len(parts)} of the transcript (in time order); propose clips from this part only."
+            if want:
+                share = want - asked if i == len(parts) - 1 else max(1, round(want * len(part) / total_len))
+                asked += share
+                c["options"] = dict(ctx["options"], num_clips=share)
         log(f"Đang hỏi {PROVIDERS[provider]} ({model})" + (f" - phần {i + 1}/{len(parts)}" if len(parts) > 1 else "") + "...")
-        args = (key, model, build_user_text(ctx, part, info), images if i == 0 else [])
+        args = (key, model, build_user_text(c, part, info), images if i == 0 else [])
         data = _CALL[provider](*args, base=base) if provider == "custom" else _CALL[provider](*args)
         all_clips += data.get("clips") or []
         if data.get("notes"):
@@ -460,8 +551,10 @@ def frame_shots(provider, model, key, sheet_path, ids, base=None):
     out = {}
     for sh in data.get("shots") or []:
         try:
-            out[int(sh["id"])] = {"layout": "fit" if sh.get("layout") == "fit" else "fill",
+            lay = sh.get("layout") if sh.get("layout") in ("fit", "split") else "fill"
+            out[int(sh["id"])] = {"layout": lay,
                                   "crop_x": max(0.0, min(1.0, float(sh.get("focus_x", 0.5)))),
+                                  "crop_x2": max(0.0, min(1.0, float(sh.get("focus_x2", sh.get("focus_x", 0.5))))),
                                   "zoom": min(1.4, max(1.0, float(sh.get("zoom") or 1.0))),
                                   "focus": str(sh.get("focus", ""))[:60]}
         except (TypeError, ValueError, KeyError):

@@ -61,6 +61,42 @@ def snap_range(start, end, words, duration):
     return round(start, 3), round(end, 3)
 
 
+SENT_END = re.compile(r"[.?!…。？！]['\")”’]*$")
+
+
+def sentence_bounds(words, gap=0.65):
+    """(starts, ends): times where a sentence starts / ends. A sentence ends on . ? ! ... or a pause >= gap s
+    (auto-subtitles often have no punctuation)."""
+    starts, ends = [], []
+    for i, w in enumerate(words):
+        if i == 0 or ends and ends[-1] == words[i - 1]["e"]:
+            starts.append(w["s"])
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if nxt is None or SENT_END.search(w["w"].strip()) or nxt["s"] - w["e"] >= gap:
+            ends.append(w["e"])
+    return starts, ends
+
+
+def snap_sentences(start, end, words, lo=0.0, hi=1e9, reach=4.0, bounds=None):
+    """OpusClip-style cut points: open on the first word of a sentence and close after the last word of one,
+    so a clip never starts mid-thought or stops before the payoff. Moves each edge at most `reach` seconds
+    (the end prefers to move later, to finish the thought) and keeps the length within lo..hi when it can."""
+    if not words:
+        return start, end
+    starts, ends = bounds or sentence_bounds(words)
+    cs = [t for t in starts if abs(t - start) <= reach]
+    s2 = min(cs, key=lambda t: (abs(t - start), t)) if cs else start
+    later = [t for t in ends if end - 0.6 <= t <= end + reach and t > s2]
+    near = [t for t in ends if abs(t - end) <= reach and t > s2]
+    cands = sorted(later) + sorted(near, key=lambda t: abs(t - end))
+    for e2 in cands:
+        if lo * 0.85 <= e2 - s2 <= hi * 1.1:
+            return round(s2, 3), round(e2, 3)
+    if lo * 0.85 <= end - s2 <= hi * 1.1:
+        return round(s2, 3), end
+    return start, end
+
+
 def ass_time(t):
     t = max(0.0, t)
     h, r = divmod(t, 3600)
@@ -408,7 +444,10 @@ def plan_segments(ranges, clip, default_mode, shots):
             sh = p[4] or {}
             extra = {"zoom": float(sh.get("zoom") or 1.0), "crop_y": float(sh.get("crop_y", 0.5)),
                      "track": sh.get("track")}
-            for o in overrides:  # {"at": source_seconds, "layout": "fit"|"fill", "crop_x": 0.4, "zoom": 1.2}
+            if "crop_x2" in sh:  # split screen: the face shown in the bottom half
+                extra["crop_x2"] = float(sh["crop_x2"])
+                extra["crop_y2"] = float(sh.get("crop_y2", extra["crop_y"]))
+            for o in overrides:  # {"at": source_seconds, "layout": "fit"|"fill"|"split", "crop_x": 0.4, "zoom": 1.2}
                 if p[0] <= o["at"] < p[1] or (p[4] and p[4]["start"] <= o["at"] < p[4]["end"]):
                     p[2] = o.get("layout", p[2])
                     if "crop_x" in o:
@@ -418,6 +457,8 @@ def plan_segments(ranges, clip, default_mode, shots):
                         extra["zoom"] = float(o["zoom"])
                     if "crop_y" in o:
                         extra["crop_y"] = float(o["crop_y"])
+                    if "crop_x2" in o:
+                        extra["crop_x2"] = float(o["crop_x2"])
             if mode != "auto" and "crop_x" in clip:
                 p[3] = float(clip["crop_x"])
             segs.append((p[0], p[1], p[2], p[3], extra))
@@ -431,6 +472,23 @@ def crop_geometry(aw, ah, W, H, zoom=1.0):
     cw = int(ah * target_ar / z) // 2 * 2
     ch = int(ah / z) // 2 * 2
     return cw, ch
+
+
+def split_geometry(aw, ah, W, H, zoom=1.0):
+    """Source window for one half (W x H/2) of a split screen."""
+    panel_ar = W / (H // 2)
+    ch = int(ah / max(1.0, zoom or 1.0)) // 2 * 2
+    cw = int(ch * panel_ar) // 2 * 2
+    if cw > aw:
+        cw = aw // 2 * 2
+        ch = int(cw / panel_ar) // 2 * 2
+    return cw, ch
+
+
+def split_halves(ex, cx):
+    """(top, bottom) subject centres of a split piece; without a second face, the bottom half mirrors the top."""
+    x2 = ex.get("crop_x2", 1 - cx if abs(cx - 0.5) > 0.1 else cx)
+    return (cx, ex.get("crop_y", 0.45)), (x2, ex.get("crop_y2", ex.get("crop_y", 0.45)))
 
 
 def crop_xy(cx, cy, cw, ch, aw, ah):
@@ -480,8 +538,9 @@ def range_chain(k, s, e, pieces, seek, actcrop, act, W, H, fps):
     if src_ar <= target_ar + 0.01:  # already vertical: just fill
         return f"{head},scale={W}:-2,crop={W}:{H},setsar=1[v{k}]"
 
-    fills = [r for r in rel if r[2] != "fit"]
+    fills = [r for r in rel if r[2] not in ("fit", "split")]
     fits = [r for r in rel if r[2] == "fit"]
+    splits = [r for r in rel if r[2] == "split"]
     groups = {}
     for r in fills:
         z = round(max(1.0, r[4].get("zoom", 1.0)), 2) if src_ar > target_ar * 1.2 else 1.0
@@ -498,6 +557,26 @@ def range_chain(k, s, e, pieces, seek, actcrop, act, W, H, fps):
     bw, bh = W // 4 // 2 * 2, H // 4 // 2 * 2
     fit_bg = (f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=8:2,"
               f"scale={W}:{H}:flags=bilinear,eq=brightness=-0.08")
+    q = lambda ex: ex if ex.lstrip("-").isdigit() else f"'{ex}'"  # noqa: E731
+    sgroups = {}
+    for r in splits:  # split screen: two crops stacked, one face per half (grouped by crop size)
+        sgroups.setdefault(round(max(1.0, r[4].get("zoom", 1.0)), 1), []).append(r)
+    for z, rs_ in sorted(sgroups.items()):
+        cw, ch = split_geometry(aw, ah, W, H, z)
+        halves = []
+        for half in (0, 1):
+            xs, ys = [], []
+            for r in rs_:
+                hx, hy = split_halves(r[4], r[3])[half]
+                x, y = crop_xy(hx, hy, cw, ch, aw, ah)
+                xs.append((r[0], r[1], str(x)))
+                ys.append((r[0], r[1], str(y)))
+            xe = xs[0][2] if len({x[2] for x in xs}) == 1 else _piecewise(xs[:-1], xs[-1][2])
+            ye = ys[0][2] if len({y[2] for y in ys}) == 1 else _piecewise(ys[:-1], ys[-1][2])
+            halves.append(f"crop={cw}:{ch}:{q(xe)}:{q(ye)},scale={W}:{H // 2}")
+        g = f"{k}_{int(z * 10)}"
+        branches.append((f"split[pa{g}][pb{g}];[pa{g}]{halves[0]}[pt{g}];[pb{g}]{halves[1]}[pm{g}];"
+                         f"[pt{g}][pm{g}]vstack,scale={W}:{H},setsar=1", rs_))
     if fits:
         branches.insert(0, (f"split[fa{k}][fb{k}];[fa{k}]{fit_bg}[bg{k}];[fb{k}]scale={W}:-2[fg{k}];"
                             f"[bg{k}][fg{k}]overlay=(W-w)/2:(H-h)/2,setsar=1", fits))
@@ -614,25 +693,55 @@ def pick_encoder(choice="auto"):
 FILLERS = {"ừ", "ừm", "ờ", "à", "ầ", "ơ", "ư", "hmm", "um", "uh", "uhm", "erm", "ah", "eh", "mm"}
 
 
-def jumpcut_ranges(ranges, words, min_gap=0.42, pad=0.09, min_piece=0.7, max_cuts=30):
-    """Jump cuts: drop the dead air between phrases and filler sounds ("ừm", "uh"...), the fast-paced
-    editing that keeps viewers on short-video platforms. Works on word timestamps, so cuts land between words."""
+def _norm_word(w):
+    return re.sub(r"[^\w]", "", w.lower())
+
+
+def bad_takes(ws, max_n=5):
+    """Indexes of words to drop as bad takes (OpusClip Speech cleanup): stutters ("the the"), restarts where a
+    phrase is said again right away ("we should, we should go") - the first try is dropped, the retake kept."""
+    t = [_norm_word(w["w"]) for w in ws]
+    drop = set()
+    i = 0
+    while i < len(t):
+        for n in range(max_n, 0, -1):
+            a, b = t[i:i + n], t[i + n:i + 2 * n]
+            if len(b) == n and a == b and all(a):
+                # one repeated word: only an English stutter said fast ("the the"). Vietnamese doubles words on
+                # purpose ("từ từ", "dần dần"), so single words are left alone there.
+                if n == 1 and not (a[0].isascii() and ws[i + 1]["s"] - ws[i]["e"] < 0.3):
+                    continue
+                drop.update(range(i, i + n))
+                i += n - 1
+                break
+        i += 1
+    return drop
+
+
+def jumpcut_ranges(ranges, words, min_gap=0.42, pad=0.09, min_piece=0.7, max_cuts=30, retakes=True):
+    """Speech cleanup like OpusClip: cut the dead air between phrases (pauses > min_gap), filler sounds ("ừm",
+    "uh"...) and bad takes (stutters, a phrase restarted). The fast-paced editing that keeps viewers on short-video
+    platforms. Works on word timestamps, so cuts land between words."""
     out = []
     for s, e in ranges:
         ws = [w for w in words if w["s"] >= s - 0.05 and w["e"] <= e + 0.05]
-        keep = [w for w in ws if re.sub(r"[^\w]", "", w["w"].lower()) not in FILLERS or w["e"] - w["s"] > 0.9]
+        gone = {i for i, w in enumerate(ws) if _norm_word(w["w"]) in FILLERS and w["e"] - w["s"] <= 0.9}
+        if retakes:
+            gone |= bad_takes(ws)
+        keep = [(i, w) for i, w in enumerate(ws) if i not in gone]
         if len(keep) < 2:
             out.append([s, e])
             continue
         gaps = []
-        for w1, w2 in zip(keep, keep[1:]):
+        for (i1, w1), (i2, w2) in zip(keep, keep[1:]):
             g = w2["s"] - w1["e"]
-            if g > min_gap:
-                gaps.append((g, w1["e"] + pad, w2["s"] - pad))
+            dropped = i2 - i1 > 1  # filler / bad take in between: always cut it out
+            if g > min_gap or (dropped and g > 0.12):
+                gaps.append((g + (99 if dropped else 0), w1["e"] + min(pad, g / 3), w2["s"] - min(pad, g / 3), dropped))
         gaps = sorted(sorted(gaps, reverse=True)[:max_cuts], key=lambda x: x[1])
         cur = s
-        for _, a0, b0 in gaps:
-            if b0 - a0 < 0.15 or a0 - cur < min_piece:
+        for _, a0, b0, dropped in gaps:
+            if b0 - a0 < 0.1 or a0 - cur < (0.2 if dropped else min_piece):
                 continue
             out.append([cur, a0])
             cur = b0
@@ -683,6 +792,9 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
         fx = {"level": fx_level, "bpm": info["bpm"], "music": info["music"], "events": len(events),
               "punches": sum(e["type"] == "punch" for e in events)}
 
+    split_time = sum(p[1] - p[0] for p in segs if p[2] == "split")
+    cap_y = 0.5 if split_time > 0.5 * max(1e-3, sum(e - s for s, e in ranges)) else 0.75
+
     tag = slugify(clip.get("market") or "", 8) if clip.get("market") else ""
     slug = f"clip_{idx:02d}{'_' + tag if tag else ''}_{slugify(clip.get('title', ''))}"
     cs = clip.get("caption_style") or {}
@@ -695,7 +807,7 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
             hl = cs.get("highlight") or (a.highlight if a.highlight_set else None)   # None: the preset's colour
             up = cs.get("uppercase", a.uppercase if a.uppercase_set else None)
             f.write(build_ass(clip_words, W, H, a.words_per_line, hl.lstrip("#") if hl else None, up,
-                              size=float(cs.get("size", 1.0)), y=float(cs.get("y", 0.75)), chunks=chunks,
+                              size=float(cs.get("size", 1.0)), y=float(cs.get("y", cap_y)), chunks=chunks,
                               preset=preset, emphasis=cs.get("emphasis", a.emphasis)))
         fontsdir = ""
         fd = fonts_dir()
@@ -757,11 +869,12 @@ def render_clip(idx, clip, a, src, words, duration, shots, act):
         amap = ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
 
     out_name = f"{slug}.mp4"
-    lays = "".join(("Z" if ex.get("zoom", 1) > 1.01 else "F") if l == "fill" else "B" for _, _, l, _, ex in segs)
+    lays = "".join(("Z" if ex.get("zoom", 1) > 1.01 else "F") if l == "fill" else ("S" if l == "split" else "B")
+                   for _, _, l, _, ex in segs)
     fxs = (f" fx={fx['level']}: {fx.get('bpm', 0):.0f} BPM{' music' if fx.get('music') else ''}, "
            f"{fx.get('punches', 0)} punch / {fx['events']} zoom events") if fx["level"] != "off" else ""
     jc = f" jumpcuts={len(ranges) - len(base_ranges)}" if jumpcut else ""
-    print(f"[{slug}] {total:.1f}s{jc} ranges={base_ranges} shots={lays} (F=fill, Z=fill zoomed on face, B=fit/blur){fxs}", file=sys.stderr)
+    print(f"[{slug}] {total:.1f}s{jc} ranges={base_ranges} shots={lays} (F=fill, Z=fill zoomed on face, S=split screen, B=fit/blur){fxs}", file=sys.stderr)
     enc = pick_encoder(a.encoder)
 
     def run(enc_name):
@@ -805,8 +918,9 @@ def write_report(path, clips, results, source):
         if c.get("hook_title"):
             L.append(f"- **On-screen hook:** {c['hook_title']}")
         if sc:
-            parts = ", ".join(f"{k} {v}" for k, v in sc.items() if k != "total")
-            L.append(f"- **Virality score:** {sc.get('total', '–')}/100 ({parts})")
+            names = {"hook": "Hook", "flow": "Flow", "value": "Value", "trend": "Trend", "relevance": "Prompt"}
+            parts = ", ".join(f"{names.get(k, k)} {v}" for k, v in sc.items() if k != "total" and (v or k != "relevance"))
+            L.append(f"- **Virality score:** {sc.get('total', '–')}/99 ({parts})")
         if c.get("hook"):
             L.append(f"- **Opening line:** {c['hook']}")
         if c.get("reason"):

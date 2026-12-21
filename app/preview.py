@@ -115,6 +115,14 @@ class Preview:
             fh = int(img.height * PW / img.width)
             bg.paste(img.resize((PW, fh)), (0, (PH - fh) // 2))
             return bg
+        if lay == "split":  # two crops stacked, one face per half
+            cw, ch = R.split_geometry(aw, ah, W, H, ex.get("zoom", 1.0))
+            out = Image.new("RGB", (PW, PH))
+            for i, (hx, hy) in enumerate(R.split_halves(ex, cx)):
+                x, y = R.crop_xy(hx, hy, cw, ch, aw, ah)
+                box = (int(x * sf), int(y * sf), int((x + cw) * sf), int((y + ch) * sf))
+                out.paste(img.crop(box).resize((PW, PH // 2), Image.BICUBIC), (0, i * (PH // 2)))
+            return out
         z = ex.get("zoom", 1.0) if aw / ah > W / H * 1.2 else 1.0
         cw, ch = R.crop_geometry(aw, ah, W, H, z)
         tr = ex.get("track")

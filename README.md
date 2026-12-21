@@ -84,6 +84,26 @@ App không giả lập vị trí.
 - Âm lượng chuẩn hoá -14 LUFS, giữ nguyên fps gốc (tối đa 60), kết thúc bằng màn đen.
 - Chọn đoạn theo chủ đề, giống tính năng ClipAnything.
 
+## Cắt clip theo cách OpusClip
+
+- **Virality Score 0–99** gồm 4 điểm thành phần như OpusClip: *Hook* (3 giây đầu có giữ chân không), *Flow* (mạch
+  lạc, kết thúc trọn ý), *Value* (giá trị, cảm xúc), *Trend* (hợp xu hướng); khi có câu lệnh chủ đề thì thêm điểm
+  *Prompt* (độ khớp chủ đề). Clip xếp từ điểm cao xuống thấp.
+- **Số clip tự động theo độ dài video** (để trống ô số clip): 0–3 phút 1–2 clip, 3–10 phút 3–9, 10–30 phút 9–20,
+  30–60 phút 20–30, 1–2 giờ 30–40, trên 2 giờ 40–55. AI quét đều cả video theo từng phần thay vì chỉ đầu video.
+- **Độ dài clip** như menu của OpusClip: Tự động (mặc định, 0–3 phút: AI để từng khoảnh khắc tự quyết, đa số 20–60
+  giây), <30s, 30–59s, 60–89s, 90s–3 phút, 3–5, 5–10, 10–15 phút.
+- **Cắt đúng đầu câu, cuối câu**: clip luôn mở bằng chữ đầu của một câu và kết thúc sau chữ cuối của một câu (theo dấu
+  câu hoặc chỗ ngắt hơi), không bao giờ bắt đầu giữa ý hay dừng trước cao trào. Clip trùng phần lớn với một clip điểm cao
+  hơn thì bị bỏ, không cắt cụt giữa chừng.
+- **Dọn lời nói (Speech cleanup)**: bỏ khoảng lặng, tiếng đệm ("ờ", "ừm", "uh") và lần nói hỏng (nói lắp, nói lại cả
+  cụm: "mình nghĩ, mình nghĩ là..." chỉ giữ lần nói sau). Từ láy tiếng Việt như "từ từ", "dần dần" được giữ nguyên.
+- **Thể loại video** (`genre`): podcast, Q&A, webinar, listicle, vlog, bình luận, truyền cảm hứng, gaming, thể thao,
+  giáo dục, hài. Mỗi thể loại có cách chọn mở đầu/kết thúc riêng.
+- **Khoảng thời gian xử lý** (`range_start`/`range_end`, giây): chỉ cắt clip trong một đoạn của video.
+- **Chia đôi màn hình** (split screen): hai người nói chuyện ở hai bên khung hình thì mỗi người một nửa màn hình
+  (người bên trái ở trên), phụ đề đặt ở giữa đường chia như OpusClip.
+
 ## Lưu ý
 
 - Chỉ cắt clip từ video bạn có quyền sử dụng (kênh của bạn hoặc đã được cho phép).

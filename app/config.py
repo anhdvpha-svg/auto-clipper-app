@@ -85,7 +85,7 @@ DEFAULTS = {
     "keys": {"claude": "", "openai": "", "gemini": "", "custom": ""},   # stored protected
     "base_urls": {"custom": ""},      # OpenAI-compatible gateway, e.g. https://api.vilao.ai/v1
     "num_clips": 0,                   # 0 = automatic
-    "length": "30-60",
+    "length": "auto",
     "topic": "",
     "language": "auto",
     "captions": True,
