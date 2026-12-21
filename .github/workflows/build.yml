@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -26,21 +27,43 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Freeze app (PyInstaller)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: electron/package-lock.json
+
+      - name: Freeze the engine (PyInstaller)
         run: python build.py
 
-      - name: Self-test the frozen app (download tools, render 2 clips, open window)
+      - name: Self-test the engine (download tools, render 2 clips, local API, editor window)
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\AutoClipper\AutoClipper.exe" -ArgumentList "--selftest", "$env:RUNNER_TEMP\selftest" -Wait -PassThru
+          $p = Start-Process -FilePath "dist\AutoClipperBackend\AutoClipperBackend.exe" -ArgumentList "--selftest", "$env:RUNNER_TEMP\selftest" -Wait -PassThru
           Get-Content "$env:RUNNER_TEMP\selftest\selftest.log" -Tail 60
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit $($p.ExitCode))" }
+
+      - name: Package the Electron app
+        working-directory: electron
+        shell: pwsh
+        run: |
+          npm ci
+          $ver = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "3.0.$env:GITHUB_RUN_NUMBER" }
+          npm pkg set version=$ver
+          npx electron-builder --win --dir --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
+
+      - name: Smoke-test the packaged app (window starts the engine and loads)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist-electron\win-unpacked\AutoClipper.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Electron smoke test failed (exit $($p.ExitCode))" }
 
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
-          $ver = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "1.0.$env:GITHUB_RUN_NUMBER" }
+          $ver = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "3.0.$env:GITHUB_RUN_NUMBER" }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           & $iscc "/DAppVersion=$ver" installer\autoclipper.iss
@@ -57,12 +80,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: Auto Clipper ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v3.0.{0}', github.run_number) }}
+          name: Auto Clipper ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v3.0.{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
           make_latest: true
           body: |
             Tải **AutoClipper-Setup-*.exe** ở mục Assets bên dưới, chạy để cài đặt.
             Nếu Windows SmartScreen cảnh báo: bấm **More info → Run anyway** (app chưa có chữ ký số).
-            Bản này đã qua bước tự kiểm tra trên Windows (dựng 2 clip mẫu và mở giao diện).
+            Bản này đã qua bước tự kiểm tra trên Windows (dựng 2 clip mẫu, mở giao diện Electron và trình chỉnh sửa).
           files: dist/AutoClipper-Setup-*.exe

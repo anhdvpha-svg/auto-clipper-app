@@ -110,13 +110,35 @@ App không giả lập vị trí.
 - Nếu YouTube bắt đăng nhập ("not a bot"), hãy mở YouTube bằng trình duyệt trên máy và đăng nhập, rồi thử lại. Có thể tải video bằng cách khác rồi dùng *Chọn file...*.
 - Lần đầu dùng Whisper, app tải model nhận dạng giọng nói (khoảng 500 MB với model `small`).
 
+## Giao diện Electron (từ bản 3.0)
+
+Cửa sổ app là Electron (Chromium): cuộn, chuyển trang, xem clip mượt hơn bản Tk cũ. Phần xử lý video vẫn là Python,
+chạy nền dưới dạng `AutoClipperBackend.exe` mà cửa sổ tự bật/tắt và nói chuyện qua `127.0.0.1` (cổng ngẫu nhiên,
+có mã bảo vệ; không mở ra mạng ngoài).
+
+- **Tạo clip**: đủ tuỳ chọn kiểu OpusClip: số clip *Tự động* theo độ dài video, độ dài *Tự động (0–3 phút)* / <30s /
+  30–59s / 60–89s / 90s–3 phút / 3–5 / 5–10 / 10–15 phút, **thể loại video**, **khoảng thời gian xử lý** (Từ–Đến),
+  câu lệnh chọn đoạn (ClipAnything), khung Tự động (có chia đôi màn hình khi hai người nói chuyện).
+- **Kết quả**: lưới clip với **Virality Score** và 4 điểm thành phần *Hook / Flow / Value / Trend* (+ *Prompt* khi có
+  câu lệnh), rê chuột lên ảnh để xem trước, **▶ Xem clip** ngay trong app kèm caption từng nền tảng để copy.
+- Kéo thả file video vào trang Tạo clip; thanh tiến trình nhỏ ở góc trái khi đang ở trang khác.
+- Trình **✎ Sửa** (khung xem trước trực tiếp) vẫn mở thành cửa sổ riêng như trước.
+- Cửa sổ đăng nhập TikTok/Instagram/... vẫn dùng WebView2 như trước.
+
 ## Build từ mã nguồn
 
 ```bash
 pip install -r requirements.txt pyinstaller
-python build.py                         # -> dist/AutoClipper/
-dist/AutoClipper/AutoClipper --selftest selftest   # tự kiểm tra toàn bộ quy trình
+python build.py                                   # -> dist/AutoClipperBackend/ (bộ xử lý Python)
+dist/AutoClipperBackend/AutoClipperBackend --selftest selftest   # tự kiểm tra toàn bộ quy trình
+
+cd electron && npm ci
+npm start                                         # chạy thử giao diện với mã Python (AUTOCLIPPER_PYTHON=python)
+npx electron-builder --win --dir                  # -> dist-electron/win-unpacked/ (kèm bộ xử lý ở resources/backend)
 ```
+
+Bộ cài (`installer/autoclipper.iss`) đóng gói `dist-electron/win-unpacked`, cùng AppId với bản cũ nên cài đè lên là
+nâng cấp.
 
 Bộ cài Windows được build tự động bằng GitHub Actions (`.github/workflows/build.yml`) mỗi khi đẩy code lên nhánh `main`, hoặc tạo tag `v*` để phát hành bản Release.
 

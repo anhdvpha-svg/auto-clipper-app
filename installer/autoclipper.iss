@@ -1,4 +1,5 @@
-﻿; Inno Setup script - builds AutoClipper-Setup.exe from dist\AutoClipper
+﻿; Inno Setup script - builds AutoClipper-Setup.exe from the Electron app in dist-electron\win-unpacked
+; (same AppId as the earlier Tk builds, so installing it upgrades them in place)
 #define AppName "Auto Clipper"
 #ifndef AppVersion
   #define AppVersion "1.0.0"
@@ -27,11 +28,18 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "desktopicon"; Description: "Tạo biểu tượng ngoài Desktop"; GroupDescription: "Biểu tượng:"
 
 [Files]
-Source: "..\dist\AutoClipper\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist-electron\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; files of the earlier Tk build (its PyInstaller folder sat directly in {app})
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\AutoClipper.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\AutoClipper.exe"; Tasks: desktopicon
+
+[UninstallRun]
+Filename: "{cmd}"; Parameters: "/C taskkill /IM AutoClipperBackend.exe /F"; Flags: runhidden; RunOnceId: "StopBackend"
 
 [Run]
 Filename: "{app}\AutoClipper.exe"; Description: "Mở Auto Clipper"; Flags: nowait postinstall skipifsilent

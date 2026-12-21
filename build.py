@@ -1,4 +1,7 @@
-"""Freeze the app with PyInstaller into dist/AutoClipper/ (a folder; the installer packs it).
+"""Freeze the Python engine with PyInstaller into dist/AutoClipperBackend/ (a folder).
+
+The Electron app (electron/) ships it as resources/backend/ and starts it in the background; the clip editor
+and the in-app login window are also opened from it, so it stays a windowed (no console) program.
 
   python build.py
 """
@@ -11,7 +14,7 @@ SEP = os.pathsep  # ";" on Windows, ":" elsewhere
 
 args = [
     os.path.join(ROOT, "run_app.py"),
-    "--name", "AutoClipper",
+    "--name", "AutoClipperBackend",
     "--noconfirm", "--clean",
     "--windowed",
     "--onedir",

@@ -6,3 +6,5 @@ dist/
 .venv/
 venv/
 selftest/
+electron/node_modules/
+dist-electron/
