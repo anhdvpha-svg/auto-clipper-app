@@ -1,7 +1,12 @@
 """Entry point for the Auto Clipper app (also what PyInstaller freezes).
 
-  AutoClipper.exe                 open the app
-  AutoClipper.exe --selftest DIR  headless end-to-end check used by the build (writes DIR/selftest.log)
+The window is the Electron app (electron/); this program is its engine, started by Electron as
+`AutoClipperBackend.exe --serve PORT TOKEN PARENT_PID` (resources/backend/ in the installed app).
+
+  AutoClipperBackend.exe --serve PORT TOKEN [PID]   local API for the Electron window (app/server.py)
+  AutoClipperBackend.exe --editor DIR INDEX         the clip editor window for one clip of a project
+  AutoClipperBackend.exe --selftest DIR             headless end-to-end check used by the build (DIR/selftest.log)
+  AutoClipperBackend.exe                            the previous (Tk) window, kept as a fallback
 """
 import os, subprocess, sys
 
@@ -176,12 +181,47 @@ def selftest(out_dir):
             log(f"download ok: {os.path.getsize(v) >> 10} KB, subs={bool(sub)}, title={info.get('title')}")
         except Exception as e:
             log(f"download check (non-fatal): {e}")
-        # the window must open and close cleanly
-        from app.main import App
-        app = App()
-        app.after(1500, app.destroy)
-        app.mainloop()
-        log("gui ok")
+        # the local API the Electron window talks to: state, projects, and seekable clip files
+        import urllib.request, socket
+        from app import server
+        sk = socket.socket()
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+        sk.close()
+        threading.Thread(target=server.serve, args=(port, "selftest"), daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(base + "/api/ping", timeout=2).read()
+                break
+            except Exception:
+                time.sleep(0.2)
+
+        def api(path, headers=None):
+            rq = urllib.request.Request(base + path, headers=dict({"X-Token": "selftest"}, **(headers or {})))
+            with urllib.request.urlopen(rq, timeout=30) as r:
+                return r.status, r.read()
+        st = json.loads(api("/api/state")[1])
+        assert st["lengths"] and st["genres"] and st["caption_presets"], "state incomplete"
+        from urllib.parse import quote
+        prj = json.loads(api("/api/project?dir=" + quote(result["r"]["out_dir"]))[1])
+        assert prj["clips"] and "total" in prj["clips"][0]["score"], "project payload incomplete"
+        code, body = api("/file?path=" + quote(prj["clips"][0]["file"]), {"Range": "bytes=0-99"})
+        assert code == 206 and len(body) == 100, (code, len(body))
+        try:
+            api("/api/state", {"X-Token": "wrong"})
+            raise AssertionError("token not checked")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        log(f"server ok: {len(st['lengths'])} lengths, {len(st['genres'])} genres, range requests work")
+        # the clip editor window (own process in the app) must open on a rendered project
+        from app.editor_host import _Host
+        from app.editor import ClipEditor
+        host = _Host()
+        ed = ClipEditor(host, result["r"]["out_dir"], 0, lambda *a: None)
+        host.after(1500, host.destroy)
+        host.mainloop()
+        log("editor window ok")
         log("SELFTEST PASSED")
         return 0
     except Exception:
@@ -200,6 +240,13 @@ if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--login":  # in-app login window (own process)
         from app import platform_login
         sys.exit(platform_login.run_login_window(sys.argv[2], close_after=float(sys.argv[3]) if len(sys.argv) > 3 else None))
+    if len(sys.argv) >= 4 and sys.argv[1] == "--serve":  # engine for the Electron window
+        from app import server
+        server.serve(int(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
+        sys.exit(0)
+    if len(sys.argv) >= 4 and sys.argv[1] == "--editor":  # clip editor window (own process)
+        from app.editor_host import run_editor
+        sys.exit(run_editor(sys.argv[2], sys.argv[3]))
     if len(sys.argv) >= 2 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.getcwd(), "selftest")))
     from app.main import main

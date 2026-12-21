@@ -1,0 +1,55 @@
+{
+  "name": "auto-clipper",
+  "productName": "Auto Clipper",
+  "version": "3.0.0",
+  "description": "Biến video dài thành clip dọc 9:16 cho TikTok, Reels và Shorts",
+  "main": "main.js",
+  "private": true,
+  "author": "Auto Clipper",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist:dir": "electron-builder --win --dir",
+    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.autoclipper",
+    "productName": "Auto Clipper",
+    "executableName": "AutoClipper",
+    "directories": {
+      "output": "../dist-electron"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.png",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/AutoClipperBackend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "icon": "../assets/icon.ico",
+      "target": [
+        "dir"
+      ]
+    },
+    "publish": null
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anhdvpha-svg/auto-clipper-app.git"
+  }
+}

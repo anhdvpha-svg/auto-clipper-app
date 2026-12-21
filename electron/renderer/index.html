@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:* https:; media-src 'self' blob: http://127.0.0.1:*; font-src 'self' data:">
+<title>Auto Clipper</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="splash" class="splash">
+  <div class="logo-mark big">✂</div>
+  <div class="splash-title">Auto Clipper</div>
+  <div id="splash-msg" class="muted">Đang khởi động bộ xử lý...</div>
+  <div id="splash-err" class="splash-err hidden"></div>
+</div>
+
+<aside class="sidebar">
+  <div class="brand"><div class="logo-mark">✂</div><div><b>Auto Clipper</b><div class="muted tiny" id="ver"></div></div></div>
+  <nav>
+    <button data-page="create" class="nav active"><span>＋</span>Tạo clip</button>
+    <button data-page="projects" class="nav"><span>▤</span>Dự án</button>
+    <button data-page="research" class="nav"><span>⌕</span>Khám phá nguồn</button>
+    <button data-page="links" class="nav"><span>🔖</span>Kho link</button>
+    <button data-page="settings" class="nav"><span>⚙</span>Cài đặt</button>
+  </nav>
+  <div class="side-foot">
+    <div id="side-job" class="side-job hidden"><div class="mini-bar"><i id="side-bar"></i></div><span id="side-job-text"></span></div>
+  </div>
+</aside>
+
+<main id="main">
+  <!-- ============ CREATE ============ -->
+  <section id="page-create" class="page active">
+    <h1>Biến video dài thành clip ngắn</h1>
+    <p class="muted lead">Dán link hoặc tải file lên. AI chọn đoạn hay, chấm điểm viral, tự đổi khung 9:16, gắn phụ đề và tiêu đề hook.</p>
+    <div class="card inputbar">
+      <input id="src" type="text" placeholder="Dán link YouTube, TikTok, Facebook, Instagram, Twitch...">
+      <button id="pick-video" class="btn">Tải file lên</button>
+      <button id="go" class="btn primary big">Tạo clip →</button>
+    </div>
+
+    <div class="card opts">
+      <div class="opt-grid">
+        <div class="opt span2">
+          <label>AI chọn đoạn</label>
+          <div class="seg" id="provider"></div>
+          <div id="provider-hint" class="hint"></div>
+        </div>
+        <div class="opt">
+          <label>Số clip <span class="muted">· Tự động = theo độ dài video như OpusClip</span></label>
+          <div class="row"><div class="seg" id="num"></div><input id="num-custom" class="num-input" type="number" min="1" max="60" placeholder="Số khác"></div>
+        </div>
+        <div class="opt">
+          <label>Thể loại video <span class="muted">· mỗi thể loại có cách chọn mở đầu/kết thúc riêng</span></label>
+          <select id="genre"></select>
+        </div>
+        <div class="opt span2">
+          <label>Độ dài mỗi clip</label>
+          <div class="seg wrap" id="length"></div>
+        </div>
+        <div class="opt">
+          <label>Khoảng thời gian xử lý <span class="muted">· để trống = cả video</span></label>
+          <div class="row range-row">
+            <span class="muted">Từ</span><input id="range-start" type="text" placeholder="0:00">
+            <span class="muted">đến</span><input id="range-end" type="text" placeholder="hết video">
+          </div>
+        </div>
+        <div class="opt">
+          <label>Khung dọc 9:16</label>
+          <div class="seg" id="framing"></div>
+          <div class="hint">Tự động: bám mặt người đang nói; hai người ở hai bên khung thì chia đôi màn hình như OpusClip.</div>
+        </div>
+        <div class="opt span2">
+          <label>Câu lệnh chọn đoạn (ClipAnything) <span class="muted">· không bắt buộc</span></label>
+          <input id="topic" type="text" placeholder="Ví dụ: những đoạn hài hước, đoạn nói về marketing, khoảnh khắc ghi bàn (để trống = đoạn hay nhất)">
+        </div>
+      </div>
+
+      <details class="more" open>
+        <summary>Phụ đề, tiêu đề hook &amp; nhịp dựng</summary>
+        <div class="opt-grid">
+          <div class="opt span2">
+            <label>Kiểu chữ phụ đề <span class="muted">· đổi riêng từng clip trong ✎ Sửa</span></label>
+            <div class="row style-row">
+              <select id="preset"></select>
+              <img id="preset-img" class="preset-img" alt="">
+              <div class="swatches" id="swatches"></div>
+            </div>
+            <div class="row toggles">
+              <label class="switch"><input type="checkbox" id="captions"><i></i>Phụ đề</label>
+              <label class="switch"><input type="checkbox" id="hook"><i></i>Tiêu đề hook</label>
+              <label class="switch"><input type="checkbox" id="jumpcut"><i></i>Cắt khoảng lặng &amp; từ đệm</label>
+              <label class="switch"><input type="checkbox" id="emphasis"><i></i>Tô màu từ khoá</label>
+              <label class="switch"><input type="checkbox" id="progress_bar"><i></i>Thanh tiến trình</label>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="more">
+        <summary>Thị trường mục tiêu (bản địa hoá để phân phối organic đúng nước) <span id="mk-count" class="pill hidden"></span></summary>
+        <div class="chips" id="markets"></div>
+        <div class="row toggles">
+          <label class="switch"><input type="checkbox" id="keep_original"><i></i>Giữ bản gốc</label>
+          <label class="switch"><input type="checkbox" id="bilingual"><i></i>Phụ đề song ngữ (bản dịch + dòng gốc nhỏ bên dưới)</label>
+        </div>
+        <div id="mk-hint" class="hint"></div>
+      </details>
+      <div id="create-msg" class="hint"></div>
+    </div>
+
+    <div id="prog" class="card prog hidden">
+      <div class="prog-top">
+        <div id="status" class="status"></div>
+        <div id="pct" class="pct">0%</div>
+        <button id="cancel" class="btn small">Huỷ</button>
+      </div>
+      <div class="bar"><i id="bar"></i></div>
+      <div class="steps" id="steps"></div>
+      <div id="queue-lbl" class="muted small"></div>
+      <button id="log-toggle" class="link-btn">Chi tiết ▾</button>
+      <pre id="log" class="log hidden"></pre>
+    </div>
+
+    <div id="results" class="hidden">
+      <div class="res-head">
+        <h2 id="res-title"></h2>
+        <div class="row">
+          <select id="res-sort" class="small-select">
+            <option value="score">Xếp theo điểm viral</option>
+            <option value="time">Theo thứ tự trong video</option>
+          </select>
+          <button id="res-open" class="btn">Mở thư mục</button>
+        </div>
+      </div>
+      <div id="res-grid" class="clip-grid"></div>
+      <div id="res-plan"></div>
+    </div>
+  </section>
+
+  <!-- ============ PROJECTS ============ -->
+  <section id="page-projects" class="page">
+    <div class="page-head">
+      <h1>Dự án</h1>
+      <button id="proj-root" class="btn">Mở thư mục lưu</button>
+    </div>
+    <div class="row"><input id="proj-search" type="search" placeholder="Tìm dự án theo tên..." class="grow"></div>
+    <div id="proj-info" class="muted small" style="margin:8px 0 4px"></div>
+    <div id="proj-list"></div>
+  </section>
+
+  <!-- ============ RESEARCH ============ -->
+  <section id="page-research" class="page">
+    <h1>Khám phá nguồn</h1>
+    <p class="muted lead">Tìm video đang hot theo từ khoá hoặc quét kênh của creator trong campaign, rồi đưa thẳng vào hàng chờ cắt clip. Chỉ cắt nội dung mà campaign cho phép.</p>
+    <div class="seg tabs" id="rs-mode"></div>
+    <div class="card" id="rs-kw">
+      <div class="inputbar flat">
+        <input id="rs-query" type="text" placeholder="Từ khoá: project, creator, trend... nhiều từ khoá cách nhau bằng dấu phẩy">
+        <button id="rs-go" class="btn primary big">Tìm →</button>
+      </div>
+      <label class="sub">Quét trên nền tảng (chọn một hoặc nhiều)</label>
+      <div class="chips" id="rs-plats"></div>
+      <div id="rs-plat-hint" class="hint"></div>
+      <div class="row filters">
+        <div><label class="sub">Đăng trong</label><select id="rs-period"></select></div>
+        <div><label class="sub">Độ dài</label><select id="rs-length"></select></div>
+        <div><label class="sub">Kết quả mỗi nền tảng</label><select id="rs-count"></select></div>
+      </div>
+      <label class="sub">Nền tảng cần đăng nhập (đăng nhập 1 lần, app nhớ phiên)</label>
+      <div class="chips" id="rs-logins"></div>
+    </div>
+    <div class="card hidden" id="rs-ch">
+      <p class="muted small">Mỗi dòng một link kênh: YouTube, Twitch, Kick, TikTok, Instagram, X, Dailymotion, Bilibili, Rumble... App lấy video mới nhất của từng kênh, so với view thường của kênh để tìm video vượt trội, rồi xếp theo điểm Hot.</p>
+      <textarea id="rs-sources" rows="5" placeholder="https://www.youtube.com/@kenh&#10;https://www.twitch.tv/kenh"></textarea>
+      <div class="row between">
+        <div><label class="sub">Video mỗi kênh</label><select id="rs-per"></select></div>
+        <button id="rs-scan" class="btn primary">Quét kênh →</button>
+      </div>
+    </div>
+    <div class="card">
+      <label class="sub">Bộ lọc viral (áp dụng ngay lên kết quả)</label>
+      <div class="row filters wrap">
+        <div><label class="sub">Sắp xếp theo</label><select id="rs-order"></select></div>
+        <div><label class="sub">Lượt xem tối thiểu</label><input id="rs-minv" type="text" placeholder="vd: 50k"></div>
+        <div><label class="sub">View/giờ tối thiểu</label><input id="rs-minvph" type="text" placeholder="vd: 1000"></div>
+        <div><label class="sub">Điểm Hot tối thiểu</label><input id="rs-minhot" type="text" placeholder="0–100"></div>
+        <div class="grow"><label class="sub">Loại trừ từ (dấu phẩy)</label><input id="rs-excl" type="text" placeholder="vd: reaction, live"></div>
+        <label class="switch"><input type="checkbox" id="rs-outl"><i></i>Chỉ video vượt trội (≥2× view thường của kênh)</label>
+      </div>
+    </div>
+    <div id="rs-status" class="muted status-line"></div>
+    <div id="rs-spin" class="indet hidden"><i></i></div>
+    <div class="res-head">
+      <h2 id="rs-head"></h2>
+      <div class="row">
+        <label class="switch"><input type="checkbox" id="rs-hide-done"><i></i>Ẩn video đã cắt</label>
+        <button id="rs-top5" class="btn small">Chọn top 5</button>
+      </div>
+    </div>
+    <div id="rs-grid" class="src-grid"></div>
+    <div id="rs-more" class="center hidden"><button class="btn" id="rs-more-btn">Xem thêm</button></div>
+    <div class="sticky-act" id="rs-act">
+      <span id="rs-sel" class="muted"></span>
+      <button id="rs-queue" class="btn primary">Thêm vào hàng chờ cắt clip</button>
+    </div>
+  </section>
+
+  <!-- ============ LINKS ============ -->
+  <section id="page-links" class="page">
+    <h1>Kho link</h1>
+    <p class="muted lead">Link nguồn đã lưu, chia theo dự án / campaign. Bấm 🔖 Lưu ở Khám phá nguồn, hoặc dán link vào đây.</p>
+    <div class="card">
+      <div class="row">
+        <select id="lk-proj" class="grow"></select>
+        <button id="lk-new" class="btn">＋ Dự án mới</button>
+        <button id="lk-rename" class="btn">Đổi tên</button>
+        <button id="lk-del" class="btn danger">Xoá dự án</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <textarea id="lk-typed" rows="2" class="grow" placeholder="Dán thêm link (mỗi dòng một link)"></textarea>
+        <button id="lk-add" class="btn">Thêm link</button>
+      </div>
+    </div>
+    <div class="res-head">
+      <h2 id="lk-head"></h2>
+      <div class="row">
+        <button id="lk-copy-all" class="btn small">Copy tất cả link</button>
+        <button id="lk-cut-all" class="btn small primary">Cắt cả dự án</button>
+      </div>
+    </div>
+    <div id="lk-list"></div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section id="page-settings" class="page">
+    <h1>Cài đặt</h1>
+    <div class="card">
+      <h3>Tài khoản AI</h3>
+      <p class="muted small">API key được mã hoá trên máy bạn (Windows DPAPI) và chỉ gửi tới nhà cung cấp tương ứng.</p>
+      <div id="ai-rows"></div>
+    </div>
+    <div class="card">
+      <h3>Tải video</h3>
+      <p class="muted small">Instagram, TikTok, video giới hạn tuổi hoặc khi YouTube đòi đăng nhập ("not a bot"): app dùng phiên đăng nhập. Firefox ổn định nhất; với Chrome/Edge hãy đóng trình duyệt trước khi tải.</p>
+      <label class="sub">Đăng nhập ngay trong app (khuyên dùng)</label>
+      <div class="chips" id="set-logins"></div>
+      <label class="sub">Lấy đăng nhập từ trình duyệt</label>
+      <div class="seg" id="browser"></div>
+      <label class="sub">Hoặc file cookies.txt</label>
+      <div class="row"><input id="cookies" type="text" class="grow" placeholder="Xuất bằng tiện ích 'Get cookies.txt LOCALLY' khi đang đăng nhập"><button id="pick-cookies" class="btn">Chọn...</button></div>
+    </div>
+    <div class="card">
+      <h3>Chung</h3>
+      <div class="set-grid">
+        <label>Ngôn ngữ tiêu đề &amp; caption</label><div class="seg" id="language"></div>
+        <label>Chép lời (Whisper) khi video không có phụ đề</label><div class="seg" id="whisper"></div>
+        <label>Lưu clip vào</label><div class="row"><input id="outdir" type="text" class="grow"><button id="pick-out" class="btn">Đổi...</button></div>
+        <label>Xuất video</label><div class="seg" id="encoder"></div>
+        <label>AI chọn khung hình</label><label class="switch"><input type="checkbox" id="ai_framing"><i></i>AI xem ảnh từng cảnh để bám mặt người nói, biểu cảm hoặc hành động</label>
+      </div>
+    </div>
+    <p class="muted tiny" id="about"></p>
+  </section>
+</main>
+
+<!-- player / dialogs -->
+<div id="modal" class="modal hidden">
+  <div class="modal-box" id="modal-box"></div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<div id="menu" class="menu hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
