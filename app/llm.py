@@ -193,8 +193,8 @@ def build_user_text(ctx, transcript_part, part_info=""):
         lines.append("- Already chosen (do NOT overlap these ranges, in seconds): " +
                      ", ".join(f"{a:.1f}-{b:.1f}" for a, b in ctx["exclude"]))
     if o.get("auto_length"):
-        lines.append(f"- Clip length: auto - whatever the moment needs, between {o['min_len']} and {o['max_len']} "
-                     f"seconds (most clips 20-60 s)")
+        lines.append(f"- Clip length: auto (OpusClip 'Auto 0m-3m') - whatever the moment needs, between {o['min_len']} "
+                     f"and {o['max_len']} seconds. Most clips 20-60 s; go past 90 s only for a story that needs it")
     else:
         lines.append(f"- Clip length: {o['min_len']}-{o['max_len']} seconds")
     if ctx.get("window"):

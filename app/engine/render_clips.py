@@ -61,6 +61,42 @@ def snap_range(start, end, words, duration):
     return round(start, 3), round(end, 3)
 
 
+SENT_END = re.compile(r"[.?!…。？！]['\")”’]*$")
+
+
+def sentence_bounds(words, gap=0.65):
+    """(starts, ends): times where a sentence starts / ends. A sentence ends on . ? ! ... or a pause >= gap s
+    (auto-subtitles often have no punctuation)."""
+    starts, ends = [], []
+    for i, w in enumerate(words):
+        if i == 0 or ends and ends[-1] == words[i - 1]["e"]:
+            starts.append(w["s"])
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if nxt is None or SENT_END.search(w["w"].strip()) or nxt["s"] - w["e"] >= gap:
+            ends.append(w["e"])
+    return starts, ends
+
+
+def snap_sentences(start, end, words, lo=0.0, hi=1e9, reach=4.0, bounds=None):
+    """OpusClip-style cut points: open on the first word of a sentence and close after the last word of one,
+    so a clip never starts mid-thought or stops before the payoff. Moves each edge at most `reach` seconds
+    (the end prefers to move later, to finish the thought) and keeps the length within lo..hi when it can."""
+    if not words:
+        return start, end
+    starts, ends = bounds or sentence_bounds(words)
+    cs = [t for t in starts if abs(t - start) <= reach]
+    s2 = min(cs, key=lambda t: (abs(t - start), t)) if cs else start
+    later = [t for t in ends if end - 0.6 <= t <= end + reach and t > s2]
+    near = [t for t in ends if abs(t - end) <= reach and t > s2]
+    cands = sorted(later) + sorted(near, key=lambda t: abs(t - end))
+    for e2 in cands:
+        if lo * 0.85 <= e2 - s2 <= hi * 1.1:
+            return round(s2, 3), round(e2, 3)
+    if lo * 0.85 <= end - s2 <= hi * 1.1:
+        return round(s2, 3), end
+    return start, end
+
+
 def ass_time(t):
     t = max(0.0, t)
     h, r = divmod(t, 3600)
@@ -657,25 +693,55 @@ def pick_encoder(choice="auto"):
 FILLERS = {"ừ", "ừm", "ờ", "à", "ầ", "ơ", "ư", "hmm", "um", "uh", "uhm", "erm", "ah", "eh", "mm"}
 
 
-def jumpcut_ranges(ranges, words, min_gap=0.42, pad=0.09, min_piece=0.7, max_cuts=30):
-    """Jump cuts: drop the dead air between phrases and filler sounds ("ừm", "uh"...), the fast-paced
-    editing that keeps viewers on short-video platforms. Works on word timestamps, so cuts land between words."""
+def _norm_word(w):
+    return re.sub(r"[^\w]", "", w.lower())
+
+
+def bad_takes(ws, max_n=5):
+    """Indexes of words to drop as bad takes (OpusClip Speech cleanup): stutters ("the the"), restarts where a
+    phrase is said again right away ("we should, we should go") - the first try is dropped, the retake kept."""
+    t = [_norm_word(w["w"]) for w in ws]
+    drop = set()
+    i = 0
+    while i < len(t):
+        for n in range(max_n, 0, -1):
+            a, b = t[i:i + n], t[i + n:i + 2 * n]
+            if len(b) == n and a == b and all(a):
+                # one repeated word: only an English stutter said fast ("the the"). Vietnamese doubles words on
+                # purpose ("từ từ", "dần dần"), so single words are left alone there.
+                if n == 1 and not (a[0].isascii() and ws[i + 1]["s"] - ws[i]["e"] < 0.3):
+                    continue
+                drop.update(range(i, i + n))
+                i += n - 1
+                break
+        i += 1
+    return drop
+
+
+def jumpcut_ranges(ranges, words, min_gap=0.42, pad=0.09, min_piece=0.7, max_cuts=30, retakes=True):
+    """Speech cleanup like OpusClip: cut the dead air between phrases (pauses > min_gap), filler sounds ("ừm",
+    "uh"...) and bad takes (stutters, a phrase restarted). The fast-paced editing that keeps viewers on short-video
+    platforms. Works on word timestamps, so cuts land between words."""
     out = []
     for s, e in ranges:
         ws = [w for w in words if w["s"] >= s - 0.05 and w["e"] <= e + 0.05]
-        keep = [w for w in ws if re.sub(r"[^\w]", "", w["w"].lower()) not in FILLERS or w["e"] - w["s"] > 0.9]
+        gone = {i for i, w in enumerate(ws) if _norm_word(w["w"]) in FILLERS and w["e"] - w["s"] <= 0.9}
+        if retakes:
+            gone |= bad_takes(ws)
+        keep = [(i, w) for i, w in enumerate(ws) if i not in gone]
         if len(keep) < 2:
             out.append([s, e])
             continue
         gaps = []
-        for w1, w2 in zip(keep, keep[1:]):
+        for (i1, w1), (i2, w2) in zip(keep, keep[1:]):
             g = w2["s"] - w1["e"]
-            if g > min_gap:
-                gaps.append((g, w1["e"] + pad, w2["s"] - pad))
+            dropped = i2 - i1 > 1  # filler / bad take in between: always cut it out
+            if g > min_gap or (dropped and g > 0.12):
+                gaps.append((g + (99 if dropped else 0), w1["e"] + min(pad, g / 3), w2["s"] - min(pad, g / 3), dropped))
         gaps = sorted(sorted(gaps, reverse=True)[:max_cuts], key=lambda x: x[1])
         cur = s
-        for _, a0, b0 in gaps:
-            if b0 - a0 < 0.15 or a0 - cur < min_piece:
+        for _, a0, b0, dropped in gaps:
+            if b0 - a0 < 0.1 or a0 - cur < (0.2 if dropped else min_piece):
                 continue
             out.append([cur, a0])
             cur = b0

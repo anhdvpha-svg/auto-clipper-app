@@ -91,8 +91,13 @@ App không giả lập vị trí.
   *Prompt* (độ khớp chủ đề). Clip xếp từ điểm cao xuống thấp.
 - **Số clip tự động theo độ dài video** (để trống ô số clip): 0–3 phút 1–2 clip, 3–10 phút 3–9, 10–30 phút 9–20,
   30–60 phút 20–30, 1–2 giờ 30–40, trên 2 giờ 40–55. AI quét đều cả video theo từng phần thay vì chỉ đầu video.
-- **Độ dài clip** như menu của OpusClip: Tự động (AI chọn 15–90 giây theo từng khoảnh khắc), <30s, 30–60s, 60–90s,
-  90s–3 phút, 3–5, 5–10, 10–15 phút.
+- **Độ dài clip** như menu của OpusClip: Tự động (mặc định, 0–3 phút: AI để từng khoảnh khắc tự quyết, đa số 20–60
+  giây), <30s, 30–59s, 60–89s, 90s–3 phút, 3–5, 5–10, 10–15 phút.
+- **Cắt đúng đầu câu, cuối câu**: clip luôn mở bằng chữ đầu của một câu và kết thúc sau chữ cuối của một câu (theo dấu
+  câu hoặc chỗ ngắt hơi), không bao giờ bắt đầu giữa ý hay dừng trước cao trào. Clip trùng phần lớn với một clip điểm cao
+  hơn thì bị bỏ, không cắt cụt giữa chừng.
+- **Dọn lời nói (Speech cleanup)**: bỏ khoảng lặng, tiếng đệm ("ờ", "ừm", "uh") và lần nói hỏng (nói lắp, nói lại cả
+  cụm: "mình nghĩ, mình nghĩ là..." chỉ giữ lần nói sau). Từ láy tiếng Việt như "từ từ", "dần dần" được giữ nguyên.
 - **Thể loại video** (`genre`): podcast, Q&A, webinar, listicle, vlog, bình luận, truyền cảm hứng, gaming, thể thao,
   giáo dục, hài. Mỗi thể loại có cách chọn mở đầu/kết thúc riêng.
 - **Khoảng thời gian xử lý** (`range_start`/`range_end`, giây): chỉ cắt clip trong một đoạn của video.

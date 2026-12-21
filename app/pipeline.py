@@ -136,9 +136,12 @@ def is_url(s):
     return bool(re.match(r"^https?://", s.strip(), re.I))
 
 
-# Clip length presets, as in OpusClip's "Clip length" menu. "auto" lets the moment decide (OpusClip: Auto 0-3m).
-LENGTHS = {"auto": (15, 90), "0-30": (10, 30), "15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90),
-           "90-180": (90, 180), "180-300": (180, 300), "300-600": (300, 600), "600-900": (600, 900)}
+# Clip length presets = OpusClip's "Clip length" menu: Auto (0m-3m, the default), <30s, 30s-59s, 60s-89s,
+# 90s-3m, 3m-5m, 5m-10m, 10m-15m. "auto" lets each moment decide its own length (most land 20-60 s).
+LENGTHS = {"auto": (15, 180), "0-30": (10, 30), "30-59": (30, 59), "60-89": (60, 89), "90-180": (90, 180),
+           "180-300": (180, 300), "300-600": (300, 600), "600-900": (600, 900),
+           # older keys saved in settings before the menu matched OpusClip's
+           "15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90)}
 GENRES = tuple(llm.GENRES)
 
 
@@ -298,8 +301,8 @@ class Job:
         transcript.setdefault("duration", duration)
         if not transcript.get("language") and not info.get("language"):
             transcript["language"] = guess_language(" ".join(s["text"] for s in transcript["segments"][:200]))
-        words = sum(len(s["text"].split()) for s in transcript["segments"])
-        wpm = words / max(duration / 60, 0.1)
+        n_words = sum(len(s["text"].split()) for s in transcript["segments"])
+        wpm = n_words / max(duration / 60, 0.1)
         mode = "talk" if wpm >= 40 else "visual"
         log(f"Loại video: {'nói chuyện' if mode == 'talk' else 'hình ảnh / ít lời'} ({wpm:.0f} từ/phút)")
         self._check()
@@ -316,7 +319,7 @@ class Job:
         self._check()
 
         # 4. choose moments
-        length_key = cfg.get("length") if cfg.get("length") in LENGTHS else "30-60"
+        length_key = cfg.get("length") if cfg.get("length") in LENGTHS else "auto"
         lo, hi = LENGTHS[length_key]
         win_a, win_b = timeframe(cfg, duration)
         span = win_b - win_a
@@ -357,8 +360,12 @@ class Job:
         outside = [(0.0, win_a)] if win_a > 0 else []
         outside += [(win_b, duration)] if win_b < duration else []
 
+        words = render_clips.all_words(transcript) if mode == "talk" else None  # for sentence-edge cuts
+
         def offline_pick(o, exclude=()):
             exclude = list(exclude) + outside
+            if o.get("auto_length"):  # the heuristic picker can't judge a 3-minute story: aim at the 20-75 s
+                o = dict(o, min_len=max(o["min_len"], 20), max_len=min(o["max_len"], 75))  # where most clips land
             if mode == "talk":
                 return offline.select_talk(transcript, o, db, exclude=exclude)
             return offline.select_visual(hl, all_shots, o, duration, exclude=exclude)
@@ -381,7 +388,7 @@ class Job:
             model, key = cfg["models"].get(provider), config.get_key(cfg, provider)
             base = (cfg.get("base_urls") or {}).get(provider)
             clips, notes = llm.select_clips(provider, model, key, ctx, log, base=base)
-            clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b))
+            clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b), words)
             if want and len(clips) < want and not auto_count:
                 # the model returned fewer than asked: ask once more for the missing ones, avoiding chosen ranges
                 log(f"AI mới chọn {len(clips)}/{want} clip, đang hỏi thêm...")
@@ -389,7 +396,7 @@ class Job:
                             exclude=[(c["start"], c["end"]) for c in clips])
                 try:
                     more, _ = llm.select_clips(provider, model, key, ctx2, log, base=base)
-                    clips = self._clean(clips + more, duration, lo, hi, want, (win_a, win_b))
+                    clips = self._clean(clips + more, duration, lo, hi, want, (win_a, win_b), words)
                 except llm.AIError as e:
                     log(f"Không hỏi thêm được: {e}")
             if want and len(clips) < want and not opts["topic"] and not auto_count:
@@ -397,8 +404,8 @@ class Job:
                                      exclude=[(c["start"], c["end"]) for c in clips])
                 for c in extra:
                     c["reason"] = "Bổ sung tự động (offline) vì AI không chọn đủ số clip. " + c.get("reason", "")
-                clips = self._clean(clips + extra, duration, lo, hi, want, (win_a, win_b))
-        clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b))
+                clips = self._clean(clips + extra, duration, lo, hi, want, (win_a, win_b), words)
+        clips = self._clean(clips, duration, lo, hi, want, (win_a, win_b), words)
         if not clips:
             raise JobError("Không tìm được đoạn phù hợp. " + (notes or "Thử nới độ dài clip hoặc bỏ chủ đề."))
         if want and len(clips) < want and not auto_count:
@@ -732,10 +739,20 @@ class Job:
         return {"sheets": sheets[:4], "shots_txt": "\n".join(shots_txt)[:20000]}
 
     @staticmethod
-    def _clean(clips, duration, lo, hi, n, window=None):
-        """Validate clips: clamp lengths (instead of dropping), resolve overlaps by trimming, keep the best n.
-        Scores follow OpusClip's Virality Score: total 0-99 from hook / flow / value / trend (+ prompt relevance)."""
+    def _clean(clips, duration, lo, hi, n, window=None, words=None):
+        """Validate clips the way OpusClip ships them: every clip opens on the start of a sentence and ends after
+        the last word of one, no two clips overlap (a clip that mostly repeats a better one is dropped rather
+        than cut mid-thought), the best n are kept, and they come out ranked by Virality Score (best first)."""
         wa, wb = window or (0.0, duration)
+        bounds = render_clips.sentence_bounds(words) if words else None
+
+        def snap(c, a, b):
+            if bounds:
+                a2, b2 = render_clips.snap_sentences(a, b, words, lo, hi, bounds=bounds)
+                if wa <= a2 and b2 <= wb:
+                    a, b = a2, b2
+            c["start"], c["end"] = a, b
+
         good = []
         for c in clips or []:
             try:
@@ -747,29 +764,45 @@ class Job:
                 e = s + hi
             if e - s < max(5, lo * 0.5):
                 continue
-            c["start"], c["end"] = s, e
+            snap(c, s, e)
             c["score"] = norm_score(c.get("score"))
             good.append(c)
         good.sort(key=lambda c: -c["score"]["total"])
         chosen = []
         for c in good:
-            for d in chosen:  # overlapping a better clip: keep the part that doesn't overlap, if long enough
-                if c["start"] < d["end"] and c["end"] > d["start"]:
-                    left, right = (c["start"], d["start"]), (d["end"], c["end"])
-                    c["start"], c["end"] = max((left, right), key=lambda r: r[1] - r[0])
+            for d in chosen:
+                ov = min(c["end"], d["end"]) - max(c["start"], d["start"])
+                if ov <= 0:
+                    continue
+                if ov > 0.35 * (c["end"] - c["start"]):  # mostly the same moment as a better clip
+                    c["end"] = c["start"]
+                    break
+                left, right = (c["start"], d["start"]), (d["end"], c["end"])
+                a, b = max((left, right), key=lambda r: r[1] - r[0])
+                if bounds:  # re-cut inside the free part, on sentence edges
+                    st = [t for t in bounds[0] if a <= t < b]
+                    en = [t for t in bounds[1] if a < t <= b]
+                    a = min(st) if st else a
+                    b = max(en) if en else b
+                c["start"], c["end"] = a, b
             if c["end"] - c["start"] >= max(5, lo * 0.5) and \
                     all(c["end"] <= d["start"] or c["start"] >= d["end"] for d in chosen):
                 chosen.append(c)
         if n:
             chosen = chosen[:n]
         chosen.sort(key=lambda c: c["start"])
-        for k, c in enumerate(chosen):  # too short: extend the end (or the start) into free time, up to lo
+        for k, c in enumerate(chosen):  # too short: extend into free time, up to lo, ending on a sentence
             if c["end"] - c["start"] < lo:
                 nxt = chosen[k + 1]["start"] if k + 1 < len(chosen) else wb
-                c["end"] = min(nxt, wb, c["start"] + lo)
+                end = min(nxt, wb, c["start"] + lo)
+                if bounds:
+                    ok = [t for t in bounds[1] if c["start"] + lo * 0.85 <= t <= nxt]
+                    end = min(ok) if ok else end
+                c["end"] = end
                 if c["end"] - c["start"] < lo:
                     prv = chosen[k - 1]["end"] if k else wa
                     c["start"] = max(prv, c["end"] - lo)
+        chosen.sort(key=lambda c: -c["score"]["total"])  # OpusClip lists clips by Virality Score
         return chosen
 
     def _to_spec(self, c):
